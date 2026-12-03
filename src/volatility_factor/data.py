@@ -8,7 +8,7 @@ is omitted, the active data is resolved lazily, in order:
 2. the ``VOLFACTOR_DATA`` environment variable
 3. ``data_settings.pricing_data`` in the active config file
 
-Files loaded by path are cached, so many models share a single read.
+Files loaded by path are cached and refreshed when the file changes.
 """
 
 from __future__ import annotations
@@ -148,6 +148,23 @@ class PricingData:
         """
         df = self._frame if ticker is None else self._frame[self._frame["Ticker"] == ticker]
         return df["Date"].min(), df["Date"].max()
+
+    def latest_observations(self) -> pd.DataFrame:
+        """Report the last valid pricing date for each ticker and source.
+
+        The report includes today's date, the latest available description and a blank
+        observation date for series with no dated, finite, positive price.
+        """
+        frame = self._frame.assign(
+            LastObservation=self._frame["Date"].where(_valid_observations(self._frame)).dt.normalize()
+        )
+        report = (
+            frame.sort_values("Date", kind="stable", na_position="first")
+            .groupby(["Ticker", "Source"], as_index=False, dropna=False, observed=True)
+            .agg(Description=("Description", "last"), LastObservation=("LastObservation", "max"))
+        )
+        report.insert(0, "CurrentDate", pd.Timestamp.today().normalize())
+        return report
 
     # --------------------------------------------------------- observation QA
     def _window(
@@ -502,15 +519,19 @@ def _coverage_row(
 # Active (default) pricing data
 # --------------------------------------------------------------------------- #
 _active_data: PricingData | None = None
-_path_cache: dict[Path, PricingData] = {}
+_path_cache: dict[Path, tuple[tuple[int, int, int], PricingData]] = {}
 
 
 def _load_cached(path: str | os.PathLike) -> PricingData:
-    """Load a pricing file once per resolved path and reuse it."""
+    """Reuse a pricing file while its identity, size and modified time match."""
     key = Path(path).resolve()
-    if key not in _path_cache:
-        _path_cache[key] = PricingData.load(key)
-    return _path_cache[key]
+    stat = key.stat()
+    revision = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    cached = _path_cache.get(key)
+    if cached is None or cached[0] != revision:
+        cached = (revision, PricingData.load(key))
+        _path_cache[key] = cached
+    return cached[1]
 
 
 def _coerce_data(data: DataLike) -> PricingData:

@@ -31,6 +31,7 @@ from volatility_factor.pipeline import (
     run_circular_bootstrap,
     run_garch_var,
 )
+from volatility_factor.pricing import prepare_pricing_update, update_pricing_data
 from volatility_factor.results import VaRResult, to_long
 
 __version__ = "1.0.0"
@@ -57,12 +58,14 @@ __all__ = [
     "get_stress_range_multi",
     "get_stress_range_single",
     "log_likelihood_test",
+    "prepare_pricing_update",
     "run_backtests",
     "run_circular_bootstrap",
     "run_garch_var",
     "set_config",
     "set_data",
     "to_long",
+    "update_pricing_data",
     "use_config",
     "use_data",
 ]

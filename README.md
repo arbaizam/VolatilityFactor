@@ -48,7 +48,7 @@ Nothing is read at import time.
 
 Pricing data can be a CSV or parquet path, a DataFrame, or a `PricingData` instance.
 Use long-format rows with `Date, Ticker, Source, Description, Price`.
-Files loaded by path are cached and shared.
+Files loaded by path are cached and shared until the file changes.
 
 ```python
 with vf.use_data("tests/fixtures/pricing_sample.csv"):
@@ -61,12 +61,50 @@ vf.run_garch_var(cfg, data="other_prices.parquet")
 Relative paths in the config file (`pricing_data`, `loc_output`) are relative to the config
 file itself.
 
+### Refresh pricing data
+
+Use the latest-observation report to see how far the current CSV goes for each ticker
+and source. `LastObservation` is blank for a series without a dated, finite, positive price.
+
+```python
+current_csv = "data/pricing_data_combined.csv"
+report = vf.PricingData.from_csv(current_csv).latest_observations()
+report.to_csv("pricing_observations.csv", index=False)
+```
+
+The ICE import reads the workbook header after the title row. The JPM import reads
+`Jumbo2.0` from the CSV. Each argument accepts one file or a list of files. Pass your
+pricing calendar YAML with its top-level `holidays` mapping to filter holiday rows. Columbus Day
+and Veterans Day are retained for the four CPI tickers, and the CMO history cutoff
+applies to the incoming files.
+
+```python
+vendor_files = {
+    "ice": ["incoming/ice_prices.xlsx"],
+    "jpm": "incoming/jpm_prices.csv",
+    "holidays": "configs/configs_index_pricing.yaml",
+}
+incoming = vf.prepare_pricing_update(**vendor_files)
+preview = vf.update_pricing_data(current_csv, **vendor_files)
+qa = preview.coverage_report().query("Status == 'Review'")
+
+vf.update_pricing_data(
+    current_csv, **vendor_files, output_file="review/pricing_data_combined.csv"
+)
+```
+
+The update adds new date/ticker pairs and keeps existing observations on overlap.
+Use `override=True` to apply historical revisions with a vendor price. A blank price
+in a vendor file can be included for a new date and ticker, and an existing row takes
+precedence over a blank. Invalid nonblank prices and conflicting vendor rows raise an error.
+Pass the current CSV as `output_file` to publish the update in place.
+
 ## Package layout
 
 ```
 src/volatility_factor/
   config.py         Config, FactorConfig, GarchSettings; set_config / use_config
-  data.py           PricingData (incl. price-observation QA), VarData; set_data / use_data
+  data.py           PricingData (observation reports and QA), VarData; set_data / use_data
   garch.py          GarchSim, GarchFit (wraps the full arch result)
   nonparametric.py  NonParametricVar (circular block bootstrap)
   backtesting.py    VarBacktest, log_likelihood_test, run_backtests
@@ -74,6 +112,7 @@ src/volatility_factor/
   periods.py        create_periods, stress-window selection
   pipeline.py       run_garch_var, run_circular_bootstrap (config-driven runs)
   plotting.py       Plotly charts (every function returns a go.Figure)
+  pricing.py        prepare_pricing_update, update_pricing_data
   results.py        VaRResult, to_long
 notebooks/          main run, backtesting, monitoring, ProjectOverview (end-to-end guide)
 configs/            var_config_volfactor.yml
