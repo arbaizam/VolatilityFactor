@@ -1,0 +1,42 @@
+trigger: none
+pr: none
+
+parameters:
+- name: agentPool
+  displayName: Linux agent pool
+  type: string
+
+pool:
+  name: ${{ parameters.agentPool }}
+
+steps:
+- checkout: self
+  clean: true
+
+- task: Bash@3
+  displayName: Build and checksum the wheel
+  inputs:
+    targetType: inline
+    workingDirectory: '$(Build.SourcesDirectory)'
+    script: |
+      set -euo pipefail
+
+      uv build --wheel
+      mkdir -p "$ARTIFACT_DIR"
+      cp -- dist/*.whl "$ARTIFACT_DIR/"
+
+      cd "$ARTIFACT_DIR"
+      sha256sum --binary -- *.whl > SHA256SUMS
+      {
+        printf 'commit=%s\nbuild_id=%s\n' "$BUILD_SOURCEVERSION" "$BUILD_BUILDID"
+        uv --version
+      } > build-info.txt
+  env:
+    ARTIFACT_DIR: '$(Build.ArtifactStagingDirectory)/wheel'
+
+- task: PublishBuildArtifacts@1
+  displayName: Publish wheel artifact
+  inputs:
+    PathtoPublish: '$(Build.ArtifactStagingDirectory)/wheel'
+    ArtifactName: wheel
+    publishLocation: Container
