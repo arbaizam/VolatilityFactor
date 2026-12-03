@@ -33,19 +33,27 @@ def prepare_pricing_update(
 ) -> pd.DataFrame:
     """Read raw ICE workbooks and JPM CSVs into the five combined pricing columns.
 
-    Args:
-        ice: An ICE Excel export or a sequence of exports. The header follows one title row.
-        jpm: A JPM CSV export or a sequence of exports with Date and Jumbo2.0 columns.
-        holidays: A date-to-name mapping or a YAML file with a top-level holidays mapping.
-            Pass the pricing calendar to remove holiday rows, with the two CPI exceptions.
+    Parameters
+    ----------
+    ice : path or sequence of paths | None
+        An ICE Excel export or a sequence of exports. The header follows one title row.
+    jpm : path or sequence of paths | None
+        A JPM CSV export or a sequence of exports with Date and Jumbo2.0 columns.
+    holidays : mapping or path | None
+        A date-to-name mapping or a YAML file with a top-level holidays mapping.
+        Pass the pricing calendar to remove holiday rows, with the two CPI exceptions.
 
-    Returns:
+    Returns
+    -------
+    pandas.DataFrame
         Daily vendor observations sorted by ticker and date. Empty price cells are retained
         for QA. Identical rows from overlapping exports are collapsed.
 
-    Raises:
-        ValueError: If no files are supplied, an export has an invalid observation or the
-            files contain conflicting rows for a ticker and date.
+    Raises
+    ------
+    ValueError
+        If no files are supplied, an export has an invalid observation or the
+        files contain conflicting rows for a ticker and date.
     """
     calendar = _load_holidays(holidays)
     frames = [
@@ -81,16 +89,25 @@ def update_pricing_data(
     an incoming observation with a price replaces the existing row for the same key.
     A blank vendor price cannot replace an existing row.
 
-    Args:
-        csv_file: Existing combined pricing CSV.
-        ice: ICE Excel export paths, as accepted by :func:`prepare_pricing_update`.
-        jpm: JPM CSV export paths, as accepted by :func:`prepare_pricing_update`.
-        holidays: Holiday mapping or pricing calendar YAML.
-        override: Apply incoming historical revisions.
-        output_file: Where to write the complete CSV. Pass csv_file here for an in-place
-            refresh. Omit this argument to assemble the data in memory for review.
+    Parameters
+    ----------
+    csv_file : str or path-like
+        Existing combined pricing CSV.
+    ice : path or sequence of paths | None
+        ICE Excel export paths, as accepted by :func:`prepare_pricing_update`.
+    jpm : path or sequence of paths | None
+        JPM CSV export paths, as accepted by :func:`prepare_pricing_update`.
+    holidays : mapping or path | None
+        Holiday mapping or pricing calendar YAML.
+    override : bool
+        Apply incoming historical revisions.
+    output_file : str or path-like | None
+        Where to write the complete CSV. Pass csv_file here for an in-place
+        refresh. Omit this argument to assemble the data in memory for review.
 
-    Returns:
+    Returns
+    -------
+    PricingData
         The combined pricing data, ready for observation QA or modeling.
     """
     incoming = prepare_pricing_update(ice=ice, jpm=jpm, holidays=holidays)

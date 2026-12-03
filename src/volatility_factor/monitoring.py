@@ -7,18 +7,21 @@ that follow).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 import pandas as pd
 import scipy.stats
 
+from volatility_factor._utils import date_window
+from volatility_factor._var_inputs import VaRFile, factor_thresholds, var_for_factor
 from volatility_factor.backtesting import VarBacktest, log_likelihood_test
-from volatility_factor.config import FactorConfig, get_config
-from volatility_factor.data import VarData, get_data
+from volatility_factor.config import Config, ConfigLike, FactorConfig, GarchShockSettings, get_config
+from volatility_factor.data import DataLike, VarData, get_data
 from volatility_factor.garch import GarchSim
+from volatility_factor.nonparametric import NonParametricVar
+from volatility_factor.results import VaRMethod
 
 # Exceptions removed when the independence test rejects (keyed by total exceptions).
 # Note: the entries for 28-30 (1) and 36 (36) look like typos for 10 and 13; they are kept
@@ -38,12 +41,12 @@ Window = tuple[str, str]
 class MonitoringPeriods:
     """The sample window, its last year, and the quarters that follow it.
 
-    Example::
-
-        p = MonitoringPeriods.from_sample_end("2024-12-31", sample_years=9)
-        p.full        # ('2016-01-01', '2024-12-31')
-        p.start       # ('2024-01-01', '2024-12-31')
-        p.quarter(1)  # ('2025-01-01', '2025-03-31')
+    Examples
+    --------
+    >>> p = MonitoringPeriods.from_sample_end("2024-12-31", sample_years=9)
+    >>> p.full        # ('2016-01-01', '2024-12-31')
+    >>> p.start       # ('2024-01-01', '2024-12-31')
+    >>> p.quarter(1)  # ('2025-01-01', '2025-03-31')
     """
 
     full: Window
@@ -56,10 +59,14 @@ class MonitoringPeriods:
     ) -> MonitoringPeriods:
         """Build the windows from the sample end date.
 
-        Args:
-            sample_end: last day of the sample (a month end).
-            sample_years: length of the full sample in years.
-            n_quarters: number of quarters after the sample to include.
+        Parameters
+        ----------
+        sample_end : str
+            last day of the sample (a month end).
+        sample_years : int
+            length of the full sample in years.
+        n_quarters : int
+            number of quarters after the sample to include.
         """
         end = pd.Timestamp(sample_end)
         fmt = "%Y-%m-%d"
@@ -75,7 +82,7 @@ class MonitoringPeriods:
         return cls(full=full, start=start, quarters=tuple(quarters))
 
     @classmethod
-    def from_config(cls, config: Any = None, n_quarters: int = 5) -> MonitoringPeriods:
+    def from_config(cls, config: ConfigLike | None = None, n_quarters: int = 5) -> MonitoringPeriods:
         """Use ``garch_settings.last_sample_date`` and ``sample_years``."""
         g = get_config(config).garch
         return cls.from_sample_end(g.last_sample_date, g.sample_years, n_quarters)
@@ -101,11 +108,13 @@ def f_monitor(
     alpha: float = 0.99,
     *,
     weights: Sequence[float] | None = None,
-    data: Any = None,
+    data: DataLike | None = None,
 ) -> dict[str, float]:
     """F-statistics comparing out-of-sample variance with in-sample variance.
 
-    Returns:
+    Returns
+    -------
+    dict[str, float]
         ``Q-vs-Full`` (new period vs full sample), ``Q-vs-1Y`` (vs last year of sample),
         ``Q-vs-Max`` (vs the largest rolling variance of the same length in the sample),
         each with its ``_CV`` critical value at ``alpha``.
@@ -132,15 +141,17 @@ def f_test_report(
     quarters: Iterable[int] = (1, 2, 3),
     *,
     alpha: float = 0.99,
-    config: Any = None,
-    data: Any = None,
+    config: ConfigLike | None = None,
+    data: DataLike | None = None,
     use_config_weights: bool = True,
 ) -> pd.DataFrame:
     """F-statistics for every configured factor and quarter (columns prefixed by quarter).
 
-    Args:
-        use_config_weights: weight portfolios as configured; ``False`` uses equal
-            weights.
+    Parameters
+    ----------
+    use_config_weights : bool
+        weight portfolios as configured; ``False`` uses equal
+        weights.
     """
     cfg = get_config(config)
     data = get_data(data, cfg)
@@ -163,35 +174,38 @@ def f_test_report(
 # Drawdown
 # --------------------------------------------------------------------------- #
 def drawdown_report(
-    periods: MonitoringPeriods,
-    quarters: Iterable[int] = (1, 2, 3),
+    windows: Mapping[int, Window],
     *,
-    config: Any = None,
-    data: Any = None,
+    config: ConfigLike | None = None,
+    data: DataLike | None = None,
+    var_file: VaRFile | None = None,
 ) -> pd.DataFrame:
     """Report the worst observed 10-day log return for each factor and quarter.
 
     The report includes factors configured with a 10-day liquidation horizon and uses
     their configured weights. Each return belongs to the quarter of its end date.
 
-    Args:
-        periods: sample and monitoring windows.
-        quarters: 1-based quarter numbers to include.
-        config: factor configuration. Defaults to the active config.
-        data: pricing data. Defaults to the configured source.
+    Parameters
+    ----------
+    windows : mapping of int to tuple of str
+        Quarter labels and their inclusive observation dates.
+    config : ConfigLike | None
+        factor configuration. Defaults to the active config.
+    data : DataLike | None
+        pricing data. Defaults to the configured source.
+    var_file : str or path-like, optional
+        Report the IDs with 10-day thresholds in the CSV and compare each
+        arithmetic drawdown with its VaR.
 
-    Returns:
+    Returns
+    -------
+    pandas.DataFrame
         One row per factor and quarter, ordered by quarter and descending drawdown.
         Log returns and log losses are decimals. The arithmetic drawdown is a positive
         loss in percent, floored at zero. Quarters without usable returns have zero
         observations and blank loss measures and dates.
     """
-    quarter_windows = dict(enumerate(periods.quarters, start=1))
-    quarters = tuple(quarters)
-    for quarter in quarters:
-        if quarter not in quarter_windows:
-            raise ValueError(f"Quarter {quarter} is not defined in the monitoring periods")
-
+    quarter_windows = {quarter: date_window(window) for quarter, window in windows.items()}
     cfg = get_config(config)
     data = get_data(data, cfg)
     ndays = 10
@@ -200,15 +214,19 @@ def drawdown_report(
         "NDays", "Observations", "Worst 10-Day Log Return", "Realized 10-Day Log Loss",
         "Worst 10-Day Arithmetic Drawdown", "Drawdown Start", "Drawdown End",
     ]
+    factors = (
+        ((factor, None) for factor in cfg.factors.values() if ndays in factor.ndays)
+        if var_file is None
+        else ((factor, threshold) for factor, _, threshold in factor_thresholds(cfg, var_file, ndays))
+    )
+    if var_file is not None:
+        columns.extend(["VaR", "VaR Exceeded"])
     rows = []
-    for factor in cfg.factors.values():
-        if ndays not in factor.ndays:
-            continue
+    for factor, threshold in factors:
         backtest = VarBacktest(factor.ticker_list, ndays, weights=factor.weight_list, data=data)
         returns = backtest.nday_log_return
         price_dates = backtest.log_price_matrix.index.sort_values()
-        for quarter in quarters:
-            start, end = quarter_windows[quarter]
+        for quarter, (start, end) in quarter_windows.items():
             observations = returns.loc[start:end]
             worst_log_return = realized_log_loss = arithmetic_drawdown = np.nan
             drawdown_start = drawdown_end = None
@@ -221,7 +239,7 @@ def drawdown_report(
                 drawdown_start = start_date.strftime("%Y-%m-%d")
                 drawdown_end = end_date.strftime("%Y-%m-%d")
 
-            rows.append({
+            row = {
                 "Volatility_Factor_ID": factor.volatility_factor_id,
                 "Tickers": "; ".join(factor.tickers),
                 "Weights": None if factor.weights is None else "; ".join(map(str, factor.weights)),
@@ -235,7 +253,11 @@ def drawdown_report(
                 "Worst 10-Day Arithmetic Drawdown": arithmetic_drawdown,
                 "Drawdown Start": drawdown_start,
                 "Drawdown End": drawdown_end,
-            })
+            }
+            if threshold is not None:
+                row["VaR"] = threshold
+                row["VaR Exceeded"] = pd.NA if observations.empty else arithmetic_drawdown > threshold
+            rows.append(row)
 
     return pd.DataFrame.from_records(rows, columns=columns).sort_values(
         ["Quarter", "Worst 10-Day Arithmetic Drawdown"], ascending=[True, False], ignore_index=True,
@@ -246,89 +268,65 @@ def drawdown_report(
 # Exceptions
 # --------------------------------------------------------------------------- #
 def _monitoring_var(
-    factor_or_tickers: FactorConfig | str | Sequence[str],
+    tickers: str | Sequence[str],
     weights: Sequence[float] | None,
     ndays: int,
-    periods: MonitoringPeriods,
-    start_vals: Sequence,
+    sample_window: Window,
+    start_vals: Sequence[str | float] | None,
     *,
-    horizon1: int,
-    horizon2: int,
-    nsims: int,
+    horizon1: int | None,
+    horizon2: int | None,
+    nsims: int | None,
     var_level: float,
-    data: Any,
+    data: DataLike | None,
+    method: VaRMethod,
+    config: Config | None,
 ) -> float:
-    """GARCH ``custom_normal`` VaR over the full monitoring sample.
+    """Estimate VaR over the supplied monitoring sample.
 
-    Args:
-        factor_or_tickers: configured factor, or ticker(s).
-        weights: portfolio weights.
-        ndays: liquidation period.
-        periods: monitoring windows (the full sample is used for fitting).
-        start_vals: ``(date, quantile)`` starting values.
-        horizon1, horizon2, nsims: simulation settings (``horizon2 + ndays - 1`` days are
-            simulated after the lag).
-        var_level: VaR percentile to return.
-        data: pricing data.
+    Parameters
+    ----------
+    tickers : str | Sequence[str]
+        Index tickers.
+    weights : Sequence[float] | None
+        portfolio weights.
+    ndays : int
+        liquidation period.
+    sample_window : tuple of str
+        Inclusive estimation dates.
+    start_vals : sequence, optional
+        ``(start, quantile)`` or ``(start, end, quantile)`` for the fitted starting state.
+    horizon1, horizon2, nsims : int, optional
+        simulation settings (``horizon2 + ndays - 1`` days are
+        simulated after the lag).
+    var_level : float
+        VaR percentile to return.
+    data : DataLike | None
+        pricing data.
 
-    Returns:
+    Returns
+    -------
+    float
         Arithmetic VaR in percent.
     """
-    tickers = (
-        factor_or_tickers.ticker_list
-        if isinstance(factor_or_tickers, FactorConfig)
-        else factor_or_tickers
+    if method == "historical":
+        model = NonParametricVar(tickers, weights, *sample_window, data=data)
+        return model.historical_var(ndays, var_level)
+    if method != "garch":
+        raise ValueError("method must be 'garch' or 'historical'")
+    settings = config.raw.get("garch_settings", {}) if config is not None else {}
+    horizon1 = int(settings.get("horizon1", 63)) if horizon1 is None else horizon1
+    horizon2 = int(settings.get("horizon2", 252)) if horizon2 is None else horizon2
+    nsims = int(settings.get("nsims", 10_000)) if nsims is None else nsims
+    shocks = GarchShockSettings.from_dict(settings.get("shocks") or {})
+    model = GarchSim(
+        tickers, weights, *sample_window, data=data, config=config, random_seed=shocks.random_seed,
     )
-    result = GarchSim(tickers, weights, *periods.full, data=data).simulate(
+    result = model.simulate(
         horizon1=horizon1, horizon2=horizon2 + ndays - 1, ndays=ndays, nsims=nsims,
-        shock_type="custom_normal", start_vals=start_vals,
+        start_vals=start_vals, **model.shock_parameters(shocks),
     )
     return result.var(var_level)
-
-
-def one_day_exceptions(
-    periods: MonitoringPeriods,
-    quarters: Iterable[int] = (1, 2, 3, 4),
-    *,
-    horizon1: int = 63,
-    horizon2: int = 252,
-    nsims: int = 10_000,
-    start_quantile: float = 0.50,
-    var_level: float = 0.95,
-    config: Any = None,
-    data: Any = None,
-    use_config_weights: bool = True,
-) -> pd.DataFrame:
-    """One-day VaR exceptions per factor, counted by quarter.
-
-    Args:
-        use_config_weights: backtest with the configured weights; ``False`` backtests
-            with equal weights. The VaR itself always uses the configured weights.
-    """
-    cfg = get_config(config)
-    data = get_data(data, cfg)
-    quarters = list(quarters)
-    rows = []
-    for factor in cfg.factors.values():
-        nday_var = _monitoring_var(
-            factor, factor.weight_list, 1, periods, [periods.start[0], start_quantile],
-            horizon1=horizon1, horizon2=horizon2, nsims=nsims, var_level=var_level,
-            data=data,
-        )
-        base = VarData(factor.ticker_list, _factor_weights(factor, use_config_weights), data=data)
-        counts = [
-            base.backtest(1, var=nday_var, start_date=periods.quarter(q)[0],
-                          end_date=periods.quarter(q)[1], var_is_log=False).break_series.sum()
-            for q in quarters
-        ]
-        row = {"ID": factor.volatility_factor_id, "1-Day_VaR": nday_var}
-        row.update({f"Exception_Q{q}": c for q, c in zip(quarters, counts, strict=True)})
-        row["Total_Exceptions"] = np.sum(counts)
-        rows.append(row)
-    df = pd.DataFrame(rows)
-    for col in [c for c in df.columns if c.startswith("Exception_Q")] + ["Total_Exceptions"]:
-        df[col] = df[col].astype(np.int64)
-    return df
 
 
 def exception_adjustment(total_exceptions: int, independent: bool) -> int:
@@ -337,83 +335,197 @@ def exception_adjustment(total_exceptions: int, independent: bool) -> int:
         return 0
     if total_exceptions > 40:
         return MAX_EXCEPTION_ADJUSTMENT
-    return EXCEPTION_ADJUSTMENT.get(total_exceptions)
+    return EXCEPTION_ADJUSTMENT[total_exceptions]
 
 
-def nday_exceptions(
-    periods: MonitoringPeriods,
-    quarter: int = 3,
+def exception_report(
+    windows: Iterable[Window],
     *,
-    horizon1: int = 63,
-    horizon2: int = 252,
-    nsims: int = 10_000,
-    start_quantile: float = 0.50,
+    sample_window: Window | None = None,
+    start_vals: Sequence[str | float] | None = None,
+    ndays: int | Sequence[int] | None = None,
+    horizon1: int | None = None,
+    horizon2: int | None = None,
+    nsims: int | None = None,
     var_level: float = 0.95,
-    config: Any = None,
-    data: Any = None,
+    method: VaRMethod = "garch",
+    config: ConfigLike | None = None,
+    data: DataLike | None = None,
+    var_file: VaRFile | None = None,
     use_config_weights: bool = True,
 ) -> pd.DataFrame:
-    """N-day exceptions from the start of quarter 2 through the end of ``quarter``.
+    """Count exceptions by factor, liquidation horizon and requested window.
 
-    Includes the independence test and the clustering adjustment from
-    :data:`EXCEPTION_ADJUSTMENT`. See :func:`one_day_exceptions` for
-    ``use_config_weights``.
+    One-day rows report unadjusted counts. Longer horizons include the
+    independence test and the clustering adjustment.
+
+    Parameters
+    ----------
+    windows : iterable of tuple of str
+        Inclusive observation windows for the report.
+    sample_window : tuple of str, optional
+        Inclusive estimation dates. Required when calculating VaR.
+    start_vals : sequence, optional
+        ``(start, quantile)`` or ``(start, end, quantile)``. Defaults to the final fitted state.
+    ndays : int or sequence of int, optional
+        Liquidation horizons to include. By default use every horizon in the CSV,
+        or the configured horizons plus one-day monitoring.
+    horizon1, horizon2, nsims : int, optional
+        Simulation overrides. Defaults come from the config.
+    var_level : float
+        Confidence level for VaR and the expected exception rate.
+    method : {"garch", "historical"}
+        Calculation to use when there is no VaR CSV.
+    config : ConfigLike, optional
+        Factor and pricing configuration.
+    data : DataLike, optional
+        Prices used to calculate realized changes.
+    var_file : str or path-like, optional
+        CSV of ID, NDays and VaR. Values are arithmetic percentages.
+    use_config_weights : bool
+        Use configured weights for backtesting. Set False to use equal weights.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per factor, horizon and observation window.
     """
+    if not 0 < var_level < 1:
+        raise ValueError("var_level must be between 0 and 1")
+    windows = tuple(date_window(window) for window in windows)
+    selected = {ndays} if isinstance(ndays, int) else None if ndays is None else set(ndays)
     cfg = get_config(config)
     data = get_data(data, cfg)
-    window = (periods.quarter(2)[0], periods.quarter(quarter)[1])
-    frames = []
-    for factor in cfg.factors.values():
-        for ndays in factor.ndays:
-            nday_var = _monitoring_var(
-                factor, factor.weight_list, ndays, periods, [periods.start[0], start_quantile],
-                horizon1=horizon1, horizon2=horizon2, nsims=nsims, var_level=var_level,
-                data=data,
+
+    if var_file is None:
+        if sample_window is None:
+            raise ValueError("sample_window is required when calculating monitoring VaR")
+        sample_window = date_window(sample_window)
+        inputs = (
+            (factor, horizon, None)
+            for factor in cfg.factors.values()
+            for horizon in dict.fromkeys((1, *factor.ndays))
+        )
+    else:
+        inputs = factor_thresholds(cfg, var_file)
+
+    columns = [
+        "Volatility_Factor_ID", "Tickers", "Weights", "NDays", "NDayVaR", "ForecastStart", "ForecastEnd",
+        "TotalExceptions", "IndependenceTest", "IndependenceAdjustment", "TotalExceptionsAdjusted",
+    ]
+    rows = []
+    for factor, horizon, value in inputs:
+        if (selected is not None and horizon not in selected) or not windows:
+            continue
+        if value is None:
+            assert sample_window is not None
+            value = _monitoring_var(
+                factor.tickers, factor.weight_list, horizon, sample_window, start_vals,
+                horizon1=horizon1, horizon2=horizon2, nsims=nsims,
+                var_level=var_level, data=data, method=method, config=cfg,
             )
-            bt = VarBacktest(factor.ticker_list, ndays,
-                             weights=_factor_weights(factor, use_config_weights),
-                             start_date=window[0], end_date=window[1], var=nday_var,
-                             var_is_log=False, data=data)
-            ind = log_likelihood_test(bt.break_series, converge_rate=1 - var_level)
-            total = bt.break_series.sum()
-            adjustment = exception_adjustment(total, ind.get("Independence") != "RejectNull")
-            frames.append(pd.DataFrame({
+        for start, end in windows:
+            bt = VarBacktest(
+                factor.tickers, horizon, weights=_factor_weights(factor, use_config_weights),
+                start_date=start, end_date=end, var=value, var_is_log=False, data=data,
+            )
+            total = bt.exceptions
+            decision = None
+            adjustment = 0
+            if horizon > 1:
+                decision = log_likelihood_test(bt.break_series, converge_rate=1 - var_level)["Independence"]
+                adjustment = exception_adjustment(total, decision != "RejectNull")
+            rows.append({
                 "Volatility_Factor_ID": factor.volatility_factor_id,
-                "Tickers": ", ".join(factor.tickers) if len(factor.tickers) > 1 else factor.ticker_list,
-                "Weights": ", ".join(str(x) for x in factor.weights) if factor.weights is not None else "1",
-                "NDays": ndays,
-                "NDayVaR": nday_var,
-                "ForecastStart": bt.start_date,
-                "ForecastEnd": bt.end_date,
+                "Tickers": ", ".join(factor.tickers),
+                "Weights": ", ".join(map(str, factor.weights)) if factor.weights is not None else "1",
+                "NDays": horizon,
+                "NDayVaR": value,
+                "ForecastStart": start,
+                "ForecastEnd": end,
                 "TotalExceptions": total,
-                "IndependenceTest": ind.get("Independence"),
+                "IndependenceTest": decision,
                 "IndependenceAdjustment": adjustment,
                 "TotalExceptionsAdjusted": total - adjustment,
-            }, index=[0]))  # fmt: skip
-    return pd.concat(frames)
+            })
+    return pd.DataFrame.from_records(rows, columns=columns)
 
 
 def shortfall_report(
     tickers: str | Sequence[str],
-    periods: MonitoringPeriods,
-    quarter: int = 3,
+    window: Window,
     *,
+    sample_window: Window | None = None,
     weights: Sequence[float] | None = None,
     ndays: int = 10,
-    start_vals: Sequence = ("2022-01-01", 0.50),
-    horizon1: int = 63,
-    horizon2: int = 252,
-    nsims: int = 10_000,
+    start_vals: Sequence[str | float] | None = None,
+    horizon1: int | None = None,
+    horizon2: int | None = None,
+    nsims: int | None = None,
     var_level: float = 0.95,
-    data: Any = None,
+    method: VaRMethod = "garch",
+    config: ConfigLike | None = None,
+    data: DataLike | None = None,
+    var_file: VaRFile | None = None,
 ) -> pd.DataFrame:
-    """Daily shortfalls from the start of quarter 2 through the end of ``quarter``."""
-    data = get_data(data)
-    nday_var = _monitoring_var(
-        tickers, weights, ndays, periods, list(start_vals), horizon1=horizon1,
-        horizon2=horizon2, nsims=nsims, var_level=var_level, data=data,
+    """Report daily VaR shortfalls over the requested observation window.
+
+    Parameters
+    ----------
+    tickers : str or sequence of str
+        A configured factor ID, a ticker or portfolio tickers.
+    window : tuple of str
+        Inclusive observation dates.
+    sample_window : tuple of str, optional
+        Inclusive estimation dates. Required when calculating VaR.
+    start_vals : sequence, optional
+        ``(start, quantile)`` or ``(start, end, quantile)``. Defaults to the final fitted state.
+    method : {"garch", "historical"}
+        Calculation to use when there is no VaR CSV.
+    var_file : str or path-like, optional
+        CSV providing the factor's threshold for the requested horizon.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Daily arithmetic returns plus VaR, both in decimal units.
+    """
+    start, end = date_window(window)
+    try:
+        cfg = get_config(config)
+    except FileNotFoundError:
+        if config is not None:
+            raise
+        cfg = None
+    data = get_data(data, cfg)
+    factor = None
+    if cfg is not None:
+        selection = [tickers] if isinstance(tickers, str) else tickers
+        factor_id = tickers if isinstance(tickers, str) and tickers in cfg.factors else None
+        factor_id = factor_id or cfg.find_factor_id(selection)
+        if factor_id is not None:
+            factor = cfg.factor(factor_id)
+    if factor is not None:
+        tickers = factor.tickers
+        if weights is None:
+            weights = factor.weights
+
+    if var_file is None:
+        if sample_window is None:
+            raise ValueError("sample_window is required when calculating monitoring VaR")
+        value = _monitoring_var(
+            tickers, weights, ndays, date_window(sample_window), start_vals,
+            horizon1=horizon1, horizon2=horizon2, nsims=nsims,
+            var_level=var_level, data=data, method=method, config=cfg,
+        )
+    else:
+        factor_id = factor.volatility_factor_id if factor is not None else tickers
+        if not isinstance(factor_id, str):
+            raise ValueError("Supply a configured factor ID to select a portfolio's VaR from the CSV")
+        value = var_for_factor(var_file, factor_id, ndays)
+
+    bt = VarBacktest(
+        tickers, ndays, weights=weights, start_date=start, end_date=end,
+        var=value, var_is_log=False, data=data,
     )
-    bt = VarBacktest(tickers, ndays, weights=weights, start_date=periods.quarter(2)[0],
-                     end_date=periods.quarter(quarter)[1], var=nday_var, var_is_log=False,
-                     data=data)
     return bt.shortfall_series.to_frame(name=bt.ticker_description)

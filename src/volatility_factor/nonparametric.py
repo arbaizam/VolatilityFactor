@@ -1,4 +1,4 @@
-"""Non-parametric VaR: circular block bootstrap."""
+"""Non-parametric VaR from historical returns or a circular block bootstrap."""
 
 from __future__ import annotations
 
@@ -15,10 +15,10 @@ from volatility_factor.data import VarData
 class NonParametricVar(VarData):
     """Non-parametric VaR from the weighted log returns in a sample window.
 
-    Example::
-
-        NonParametricVar.from_id("agy_cmo", sample_start="2016-01-01", sample_end="2024-12-31") \\
-            .circular_block_bootstrap(n_liquidation=10, nboot=10_000)
+    Examples
+    --------
+    >>> model = NonParametricVar.from_id("agy_cmo", sample_start="2016-01-01", sample_end="2024-12-31")
+    >>> result = model.circular_block_bootstrap(n_liquidation=10, nboot=10_000)
     """
 
     def __init__(
@@ -28,13 +28,19 @@ class NonParametricVar(VarData):
         sample_start: str,
         sample_end: str,
         **kwargs: Any,
-    ):
+    ) -> None:
         """Set up the model.
 
-        Args:
-            tickers, weights: see :class:`~volatility_factor.data.VarData`.
-            sample_start, sample_end: sample window (``YYYY-MM-DD``).
-            **kwargs: ``data``, ``config`` or ``volatility_factor_id``.
+        Parameters
+        ----------
+        tickers : str | Sequence[str]
+            Index tickers.
+        weights : Sequence[float] | float | None
+            Portfolio weights. Defaults to equal weights.
+        sample_start, sample_end : str
+            sample window (``YYYY-MM-DD``).
+        **kwargs
+            ``data``, ``config`` or ``volatility_factor_id``.
         """
         super().__init__(tickers, weights, **kwargs)
         self.sample_start = sample_start
@@ -60,16 +66,42 @@ class NonParametricVar(VarData):
         """Validate and set the window end."""
         self._sample_end = validate_date(value, "sample_end")
 
-    def with_sample(self, sample_start: str, sample_end: str) -> NonParametricVar:
-        """Change the sample window and return ``self``."""
-        self.sample_start = sample_start
-        self.sample_end = sample_end
-        return self
-
     @property
     def training_data(self) -> pd.DataFrame:
         """Weighted log returns in the sample window."""
         return self.wtd_log_return[self.sample_start : self.sample_end]
+
+    def historical_var(self, n_liquidation: int, var_p: float = 0.99) -> float:
+        """Estimate arithmetic VaR from overlapping historical returns.
+
+        Parameters
+        ----------
+        n_liquidation : int
+            Liquidation horizon in pricing observations.
+        var_p : float
+            VaR confidence level. The empirical lower tail uses the higher
+            observation when the quantile lies between two returns.
+
+        Returns
+        -------
+        float
+            Nonnegative arithmetic loss in percent. Each n-day return uses
+            prices from within the estimation window.
+        """
+        if n_liquidation < 1:
+            raise ValueError("n_liquidation must be positive")
+        if not 0 < var_p < 1:
+            raise ValueError("var_p must be between 0 and 1")
+        prices = self.log_price_matrix.loc[self.sample_start : self.sample_end]
+        changes = prices.diff(n_liquidation)
+        returns = changes.iloc[:, 0] if self.single_index else changes.dot(self.weights)
+        returns = returns[np.isfinite(returns)]
+        if returns.empty:
+            raise ValueError(
+                f"No usable {n_liquidation}-day historical returns for {self.ticker_description}"
+            )
+        quantile = returns.quantile(1 - var_p, interpolation="higher")
+        return 100 * max(0.0, float(-np.expm1(quantile)))
 
     @staticmethod
     def _get_boot_quantile(boot_i: np.ndarray, n_liquidation: int, var_p: float) -> pd.Series:
@@ -90,11 +122,16 @@ class NonParametricVar(VarData):
         observations; its ``n_liquidation``-day VaR is computed, and the mean across
         ``nboot`` samples is returned (in percent).
 
-        Args:
-            n_liquidation: liquidation horizon in days.
-            nboot: number of bootstrap samples.
-            var_p: VaR confidence level.
-            random_seed: seed for block selection. Defaults to 1.
+        Parameters
+        ----------
+        n_liquidation : int
+            liquidation horizon in days.
+        nboot : int
+            number of bootstrap samples.
+        var_p : float
+            VaR confidence level.
+        random_seed : int
+            seed for block selection. Defaults to 1.
         """
         sample = np.append(self.training_data, self.training_data)
         sample_size = len(self.training_data)

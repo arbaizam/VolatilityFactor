@@ -18,16 +18,26 @@ def nday_price_sim(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Simulate GARCH(1,1) paths.
 
-    Args:
-        horizon: number of periods to simulate.
-        shocks: ``(nsims, horizon)`` array of standardized shocks.
-        coefs: ``[omega, alpha, beta]``.
-        mean: zero-dimensional array holding the constant mean.
-        resid_start: starting residual.
-        sigma_start: starting conditional volatility.
-        nsims: number of paths.
+    Parameters
+    ----------
+    horizon : int
+        number of periods to simulate.
+    shocks : numpy.ndarray
+        ``(nsims, horizon)`` array of standardized shocks.
+    coefs : numpy.ndarray
+        ``[omega, alpha, beta]``.
+    mean : numpy.ndarray
+        zero-dimensional array holding the constant mean.
+    resid_start : float
+        starting residual.
+    sigma_start : float
+        starting conditional volatility.
+    nsims : int
+        number of paths.
 
-    Returns:
+    Returns
+    -------
+    tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]
         ``(y, residuals, sigma)``, each ``(nsims, horizon)``.
     """
     resid_sim = np.empty(shape=(nsims, horizon + 1), dtype=np.float64)

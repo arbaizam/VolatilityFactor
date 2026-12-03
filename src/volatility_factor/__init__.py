@@ -1,5 +1,4 @@
-"""Volatility factor VaR models: GARCH simulation, circular block bootstrap,
-backtesting and performance monitoring."""
+"""GARCH, Historical VaR, circular block bootstrap, backtesting and monitoring."""
 
 from volatility_factor.backtesting import (
     BacktestRun,
@@ -11,6 +10,7 @@ from volatility_factor.config import (
     Config,
     FactorConfig,
     GarchSettings,
+    GarchShockSettings,
     get_config,
     set_config,
     use_config,
@@ -30,6 +30,7 @@ from volatility_factor.pipeline import (
     GarchRun,
     run_circular_bootstrap,
     run_garch_var,
+    run_historical_var,
 )
 from volatility_factor.pricing import prepare_pricing_update, update_pricing_data
 from volatility_factor.results import VaRResult, to_long
@@ -44,6 +45,7 @@ __all__ = [
     "GarchFit",
     "GarchRun",
     "GarchSettings",
+    "GarchShockSettings",
     "GarchSim",
     "MonitoringPeriods",
     "NonParametricVar",
@@ -62,6 +64,7 @@ __all__ = [
     "run_backtests",
     "run_circular_bootstrap",
     "run_garch_var",
+    "run_historical_var",
     "set_config",
     "set_data",
     "to_long",

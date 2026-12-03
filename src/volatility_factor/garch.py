@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -13,14 +14,22 @@ from arch import arch_model
 from arch.univariate.base import ARCHModelResult
 
 from volatility_factor._kernels import nday_price_sim
-from volatility_factor._utils import validate_date
+from volatility_factor._utils import date_window, validate_date
+from volatility_factor.config import (
+    BOOTSTRAP_SHOCK_TYPES,
+    DEFAULT_UPLIFT_DAYS,
+    DEFAULT_UPLIFT_MULTIPLIER,
+    SHOCK_TYPES,
+    GarchSettings,
+    GarchShockSettings,
+)
 from volatility_factor.data import VarData
+from volatility_factor.periods import get_stress_range_single
 from volatility_factor.results import VaRResult
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
 
-SHOCK_TYPES = ("normal", "custom_normal", "bootstrap", "custom_bootstrap")
 Y_SCALES = (1000, 10000, 100, 10)  # tried in this order until the optimiser converges
 
 
@@ -32,11 +41,16 @@ class GarchFit:
     directly (``fit.aic``, ``fit.params``, ``fit.summary()``, ``fit.forecast(...)``,
     ``fit.std_resid`` ...), or through ``fit.result``.
 
-    Attributes:
-        ticker: the constituent this model was fitted to.
-        result: the ``arch`` result object.
-        yscale: factor the log returns were multiplied by before fitting.
-        attempts: ``(yscale, convergence_flag)`` for every scale tried.
+    Attributes
+    ----------
+    ticker : str
+        the constituent this model was fitted to.
+    result : ARCHModelResult
+        the ``arch`` result object.
+    yscale : int
+        factor the log returns were multiplied by before fitting.
+    attempts : tuple[tuple[int, int], ...]
+        ``(yscale, convergence_flag)`` for every scale tried.
     """
 
     ticker: str
@@ -82,26 +96,32 @@ class GarchSim(VarData):
     """GARCH(1,1) models and simulation for one index or a weighted portfolio.
 
     One GARCH(1,1) (normal errors) is fitted per constituent on the sample-window log
-    returns. Fitting is lazy: it runs on first access to a fitted value, or when
-    :meth:`fit` is called.
+    returns. The models are fitted on first access to a fitted value.
 
-    Args:
-        tickers: index ticker(s).
-        weights: portfolio weights (``None`` for equal weights).
-        sample_start: first date of the training window (``YYYY-MM-DD``).
-        sample_end: last date of the training window (``YYYY-MM-DD``).
-        mean_model: ``arch`` mean model. Defaults to ``"Zero"``.
-        vol_model: ``arch`` volatility model. Defaults to ``"Garch"``.
-        random_seed: seed for shock generation. Defaults to 1.
-        data, config, volatility_factor_id: see :class:`~volatility_factor.data.VarData`.
+    Parameters
+    ----------
+    tickers : str | Sequence[str]
+        index ticker(s).
+    weights : Sequence[float] | float | None
+        portfolio weights (``None`` for equal weights).
+    sample_start : str
+        first date of the training window (``YYYY-MM-DD``).
+    sample_end : str
+        last date of the training window (``YYYY-MM-DD``).
+    mean_model : str
+        ``arch`` mean model. Defaults to ``"Zero"``.
+    vol_model : str
+        ``arch`` volatility model. Defaults to ``"Garch"``.
+    random_seed : int
+        seed for shock generation. Defaults to 1.
+    **kwargs
+        Pricing data, config and factor ID passed to :class:`~volatility_factor.data.VarData`.
 
-    Example::
-
-        res = (GarchSim.from_id("agy_cmo", sample_start="2016-01-01", sample_end="2024-12-31")
-                 .fit()
-                 .simulate(horizon1=63, horizon2=261, ndays=10, nsims=10_000,
-                           shock_type="custom_normal", start_vals=("2024-01-01", 0.5)))
-        res["VaR_99"]
+    Examples
+    --------
+    >>> model = GarchSim.from_id("agy_cmo", sample_start="2016-01-01", sample_end="2024-12-31")
+    >>> result = model.simulate(63, 261, 10, "custom_normal", 10_000, start_vals=("2024-01-01", 0.5))
+    >>> var_99 = result["VaR_99"]
     """
 
     _FIT_CACHE = (
@@ -125,7 +145,7 @@ class GarchSim(VarData):
         *,
         random_seed: int = 1,
         **kwargs: Any,
-    ):
+    ) -> None:
         """Set up the model; fitting happens on first use. See the class docstring."""
         super().__init__(tickers, weights, **kwargs)
         self.sample_start = sample_start
@@ -163,18 +183,6 @@ class GarchSim(VarData):
         self._sample_end = validate_date(value, "sample_end")
         self._reset_fit()
 
-    def with_sample(self, sample_start: str, sample_end: str) -> GarchSim:
-        """Change the training window (clears any fit) and return ``self``."""
-        self.sample_start = sample_start
-        self.sample_end = sample_end
-        return self
-
-    # ------------------------------------------------------------------ fitting
-    def fit(self) -> GarchSim:
-        """Fit the models now (otherwise they are fitted on first use). Returns ``self``."""
-        _ = self.fits
-        return self
-
     @cached_property
     def training_data(self) -> pd.DataFrame:
         """Constituent one-day log returns in the sample window."""
@@ -205,11 +213,13 @@ class GarchSim(VarData):
             fits[col] = GarchFit(ticker=col, result=result, yscale=y_scale, attempts=tuple(attempts))
         return fits
 
-    def _fit_frame(self, getter) -> pd.DataFrame:
+    def _fit_frame(self, getter: Callable[[GarchFit], np.ndarray]) -> pd.DataFrame:
         """One column per ticker built from each fit, on the training-data index.
 
-        Args:
-            getter: function from a :class:`GarchFit` to an array of training-length values.
+        Parameters
+        ----------
+        getter : Callable[[GarchFit], numpy.ndarray]
+            function from a :class:`GarchFit` to an array of training-length values.
         """
         return pd.DataFrame(
             {col: getter(fit) for col, fit in self.fits.items()},
@@ -296,31 +306,89 @@ class GarchSim(VarData):
             )
         return shocks
 
-    def get_custom_normal_shocks(self, horizon1: int, horizon2: int, nsims: int) -> np.ndarray:
-        """Normal shocks with the first five forecast days scaled by sqrt(2)."""
+    def get_custom_normal_shocks(
+        self,
+        horizon1: int,
+        horizon2: int,
+        nsims: int,
+        *,
+        shock_uplift_days: int = DEFAULT_UPLIFT_DAYS,
+        shock_uplift_multiplier: float = DEFAULT_UPLIFT_MULTIPLIER,
+    ) -> np.ndarray:
+        """Scale the specified number of normal shocks immediately after the lag."""
+        if (not isinstance(shock_uplift_days, (int, np.integer))
+                or isinstance(shock_uplift_days, bool) or shock_uplift_days < 0):
+            raise ValueError("shock_uplift_days must be a nonnegative integer")
+        if not np.isfinite(shock_uplift_multiplier) or shock_uplift_multiplier <= 0:
+            raise ValueError("shock_uplift_multiplier must be finite and positive")
         horizon = horizon1 + horizon2
         shocks = self.get_normal_shocks(horizon, nsims)
-        shocks[:, horizon1 : (horizon1 + 5)] *= np.sqrt(2)
+        shocks[:, horizon1 : horizon1 + shock_uplift_days] *= shock_uplift_multiplier
         return shocks
+
+    def _in_sample_window(self, window: tuple[str, str]) -> tuple[str, str]:
+        """Require a selection window wholly inside the fitted sample."""
+        start, end = date_window(window)
+        if start < self.sample_start or end > self.sample_end:
+            raise ValueError(
+                f"Selection window {start} through {end} must be within the estimation sample "
+                f"{self.sample_start} through {self.sample_end}"
+            )
+        return start, end
+
+    def starting_window(self, settings: GarchSettings) -> tuple[str, str]:
+        """Resolve the fixed or trailing window for configured starting values."""
+        if settings.start_point_window is not None:
+            return self._in_sample_window(settings.start_point_window)
+        start = pd.Timestamp(self.sample_end) - pd.offsets.MonthBegin(settings.start_point_lookback_months)
+        return max(start.strftime("%Y-%m-%d"), self.sample_start), self.sample_end
+
+    def shock_parameters(self, settings: GarchShockSettings) -> dict[str, Any]:
+        """Resolve configuration to the shock arguments for this sample."""
+        window = settings.bootstrap_window
+        if settings.shock_type in BOOTSTRAP_SHOCK_TYPES:
+            if window is not None:
+                window = self._in_sample_window(window)
+            else:
+                search = settings.bootstrap_search_window or (self.sample_start, self.sample_end)
+                start, end = self._in_sample_window(search)
+                training = self.training_data.loc[start:end]
+                aligned = training.loc[np.isfinite(training).all(axis=1)]
+                returns = aligned if self.single_index else aligned.dot(self.weights).to_frame()
+                days = settings.bootstrap_window_days
+                quantile = settings.bootstrap_volatility_quantile
+                assert days is not None and quantile is not None
+                if len(returns) < days:
+                    raise ValueError(
+                        f"Bootstrap search window {start} through {end} has fewer than {days} returns"
+                    )
+                window = tuple(get_stress_range_single(returns, start, end, ndays=days, alpha=quantile))
+        return {
+            "shock_type": settings.shock_type,
+            "bootstrap_start": None if window is None else window[0],
+            "bootstrap_end": None if window is None else window[1],
+            "shock_uplift_days": settings.uplift_days,
+            "shock_uplift_multiplier": settings.uplift_multiplier,
+        }
+
+    def _bootstrap_pool(self, bootstrap_start: str, bootstrap_end: str) -> np.ndarray:
+        """Return complete fitted shock rows, preserving joint observations."""
+        start, end = self._in_sample_window((bootstrap_start, bootstrap_end))
+        fitted_shocks = self.std_residuals if self.single_index else self.std_returns
+        pool = fitted_shocks.loc[start:end].to_numpy()
+        pool = pool[np.isfinite(pool).all(axis=1)]
+        if not len(pool):
+            raise ValueError(f"No usable fitted shocks in bootstrap window {start} through {end}")
+        return pool[:, 0] if self.single_index else pool
 
     def get_bootstrap_shocks(
         self, horizon: int, nsims: int, bootstrap_start: str, bootstrap_end: str
     ) -> np.ndarray:
         """Shocks resampled from fitted standardized residuals in the bootstrap window."""
         random_state = np.random.RandomState(self.random_seed)
-        if self.single_index is True:
-            fitted_shocks = self.std_residuals
-            boot_shocks = np.asarray(fitted_shocks[bootstrap_start:bootstrap_end]).squeeze()
-            shock_idx = random_state.randint(0, boot_shocks.shape[0], size=(nsims, horizon))
-            shocks = boot_shocks[shock_idx]
-        else:
-            fitted_shocks = self.std_returns
-            boot_shocks = np.asarray(fitted_shocks[bootstrap_start:bootstrap_end]).squeeze()
-            shock_idx = random_state.randint(0, boot_shocks.shape[0], size=(nsims, horizon))
-            shocks = np.empty(shape=(nsims, horizon, len(self.tickers)))
-            for i in range(nsims):
-                shocks[i, :, :] = boot_shocks[shock_idx[i]]
-        return shocks
+        pool = self._bootstrap_pool(bootstrap_start, bootstrap_end)
+        indices = random_state.randint(0, len(pool), size=(nsims, horizon))
+        return pool[indices]
 
     def get_custom_boot_shocks(
         self,
@@ -333,7 +401,6 @@ class GarchSim(VarData):
         """Bootstrapped shocks for ``horizon1``, then normal shocks for ``horizon2``."""
         random_state = np.random.RandomState(self.random_seed)
         if self.single_index is True:
-            fitted_shocks = self.std_residuals
             h2shocks = random_state.standard_normal(size=(nsims, horizon2))
         else:
             fitted_shocks = self.std_returns
@@ -341,56 +408,73 @@ class GarchSim(VarData):
             h2shocks = random_state.multivariate_normal(
                 mean=np.zeros(fitted_shocks.shape[1]), cov=sigma, size=(nsims, horizon2)
             )
-        boot_shocks = np.asarray(fitted_shocks[bootstrap_start:bootstrap_end]).squeeze()
-        shock_idx = random_state.randint(0, boot_shocks.shape[0], size=(nsims, horizon1))
-        h1shocks = boot_shocks[shock_idx]
+        pool = self._bootstrap_pool(bootstrap_start, bootstrap_end)
+        shock_idx = random_state.randint(0, len(pool), size=(nsims, horizon1))
+        h1shocks = pool[shock_idx]
         return np.hstack((h1shocks, h2shocks))
 
     # ---------------------------------------------------------- starting values
     nday_price_sim = staticmethod(nday_price_sim)
 
-    def get_single_index_startvals(self, start_vals: Sequence) -> tuple[float, float]:
-        """Starting residual and sigma at the given quantile of one-step forecast variance.
+    def _start_spec(self, start_vals: Sequence[str | float]) -> tuple[str, str, float]:
+        """Resolve the two- or three-value starting-state specification."""
+        if len(start_vals) == 2:
+            start, quantile = start_vals
+            end = self.sample_end
+        elif len(start_vals) == 3:
+            start, end, quantile = start_vals
+        else:
+            raise ValueError("start_vals must contain (start, quantile) or (start, end, quantile)")
+        start, end = self._in_sample_window((str(start), str(end)))
+        quantile = float(quantile)
+        if not 0 <= quantile <= 1:
+            raise ValueError("The starting-value quantile must be between 0 and 1")
+        return start, end, quantile
 
-        Args:
-            start_vals: ``(date, quantile)``; forecasts from ``date`` onward are ranked.
-        """
-        start_date, quantile = start_vals
-        fc = self.garch_fit[0].forecast(horizon=1, start=start_date, reindex=False).variance
-        dfstart = pd.concat([self.residuals, self.conditional_vol], axis=1).loc[start_date:]
-        idx = fc[fc.iloc[:, 0] == fc.iloc[:, 0].quantile(quantile, interpolation="higher")].index
-        idx = pd.to_datetime(idx).strftime("%Y-%m-%d")[0]
-        start = dfstart[idx:idx].values.squeeze()
-        return start[0], start[1]
+    def _initial_state(
+        self, selection: tuple[str, str, float] | None
+    ) -> tuple[pd.Timestamp, np.ndarray, np.ndarray]:
+        """Select the fitted residuals and volatilities for one date."""
+        if selection is None:
+            selected = self.residuals.index[-1]
+        else:
+            start, end, quantile = selection
+            first_return = self.training_data.index[0]
+            forecast_start = max(pd.Timestamp(start), first_return)
+            if forecast_start > pd.Timestamp(end):
+                raise ValueError(f"No fitted returns in starting-value window {start} through {end}")
+            forecasts = [
+                fit.forecast(horizon=1, start=forecast_start, reindex=False).variance.iloc[:, 0].loc[:end]
+                for fit in self.garch_fit
+            ]
+            scores = forecasts[0]
+            if not self.single_index:
+                sigmas = np.sqrt(np.column_stack(forecasts))
+                rho = self.std_residuals.corr().values
+                portfolio_sigmas = []
+                for sigma in sigmas:
+                    scale = np.diag(sigma)
+                    covariance = scale.dot(rho).dot(scale)
+                    portfolio_sigmas.append(np.sqrt(self.weights.dot(covariance).dot(self.weights)))
+                scores = pd.Series(portfolio_sigmas, index=scores.index)
+            scores = scores.loc[np.isfinite(scores)]
+            if scores.empty:
+                raise ValueError(f"No usable volatility forecasts from {start} through {end}")
+            target = scores.quantile(quantile, interpolation="higher")
+            selected = scores.index[scores == target][0]
+        residuals = self.residuals.loc[selected].to_numpy()
+        sigmas = self.conditional_vol.loc[selected].to_numpy()
+        return selected, residuals, sigmas
 
-    def get_multi_index_startvals(self, start_vals: Sequence) -> tuple[np.ndarray, np.ndarray]:
-        """Portfolio version of :meth:`get_single_index_startvals`.
+    def get_single_index_startvals(self, start_vals: Sequence[str | float]) -> tuple[float, float]:
+        """Return fitted residual and volatility at the requested starting-state quantile."""
+        _, residuals, sigmas = self._initial_state(self._start_spec(start_vals))
+        return float(residuals[0]), float(sigmas[0])
 
-        Dates are ranked by portfolio volatility built from one-step constituent forecasts
-        and the standardized-residual correlation matrix.
-        """
-        start_date, quantile = start_vals
-        sigma_step1 = np.empty_like(self.training_data_scaled[start_date:])
-        for i in range(len(self.tickers)):
-            sigma_step1[:, i] = np.sqrt(
-                self.garch_fit[i]
-                .forecast(horizon=1, start=start_date, reindex=False)
-                .variance.values.squeeze()
-            )
-        rho = self.std_residuals.corr().values
-        portfolio_sigma = []
-        for i in range(len(sigma_step1)):
-            m_sigma = np.diag(sigma_step1[i])
-            sigma2 = m_sigma.dot(rho).dot(m_sigma)
-            sigma2_weight = self.weights.dot(sigma2).dot(self.weights)
-            portfolio_sigma.append(np.sqrt(sigma2_weight))
-        sigma_p = pd.Series(data=portfolio_sigma, index=self.training_data[start_date:].index)
-        idx = sigma_p[sigma_p == sigma_p.quantile(quantile, interpolation="higher")].index
-        idx = pd.to_datetime(idx).strftime("%Y-%m-%d")[0]
-        dfstart = pd.concat([self.residuals, self.conditional_vol], axis=1).loc[start_date:,]
-        start = dfstart[idx:idx].values.squeeze()
-        start = np.transpose(start.reshape(2, len(self.tickers)))
-        return start[:, 0], start[:, 1]
+    def get_multi_index_startvals(self, start_vals: Sequence[str | float]) -> tuple[np.ndarray, np.ndarray]:
+        """Return constituent residuals and volatilities for the selected portfolio date."""
+        _, residuals, sigmas = self._initial_state(self._start_spec(start_vals))
+        return residuals, sigmas
 
     # --------------------------------------------------------------- simulation
     def _shocks(
@@ -401,21 +485,28 @@ class GarchSim(VarData):
         nsims: int,
         bootstrap_start: str | None,
         bootstrap_end: str | None,
+        shock_uplift_days: int,
+        shock_uplift_multiplier: float,
     ) -> np.ndarray:
         """Generate the shock array for ``shock_type``.
 
-        Raises:
-            ValueError: for an unknown shock type, or a bootstrap type without its window.
+        Raises
+        ------
+        ValueError
+            for an unknown shock type, or a bootstrap type without its window.
         """
         horizon = horizon1 + horizon2
-        if shock_type in ("bootstrap", "custom_bootstrap") and (
+        if shock_type in BOOTSTRAP_SHOCK_TYPES and (
             bootstrap_start is None or bootstrap_end is None
         ):
             raise ValueError(f"bootstrap_start and bootstrap_end are required for {shock_type!r}")
         if shock_type == "normal":
             return self.get_normal_shocks(horizon, nsims)
         if shock_type == "custom_normal":
-            return self.get_custom_normal_shocks(horizon1, horizon2, nsims)
+            return self.get_custom_normal_shocks(
+                horizon1, horizon2, nsims,
+                shock_uplift_days=shock_uplift_days, shock_uplift_multiplier=shock_uplift_multiplier,
+            )
         if shock_type == "bootstrap":
             return self.get_bootstrap_shocks(horizon, nsims, bootstrap_start, bootstrap_end)
         if shock_type == "custom_bootstrap":
@@ -432,61 +523,72 @@ class GarchSim(VarData):
         shock_type: str,
         nsims: int,
         var_p: float = 0.99,
-        start_vals: Sequence | None = None,
+        start_vals: Sequence[str | float] | None = None,
         bootstrap_start: str | None = None,
         bootstrap_end: str | None = None,
+        *,
+        shock_uplift_days: int = DEFAULT_UPLIFT_DAYS,
+        shock_uplift_multiplier: float = DEFAULT_UPLIFT_MULTIPLIER,
     ) -> VaRResult:
         """Simulate price paths and compute n-day VaR.
 
-        Args:
-            horizon1: lag; the first ``horizon1`` simulated days are dropped.
-            horizon2: days simulated after the lag (usually ``252 + ndays - 1``).
-            ndays: liquidation period in days.
-            shock_type: ``"normal"``, ``"custom_normal"``, ``"bootstrap"`` or
-                ``"custom_bootstrap"``.
-            nsims: number of simulated paths.
-            var_p: confidence level used for each path's VaR. Defaults to 0.99.
-            start_vals: ``(date, quantile)`` for the starting residual/sigma; ``None``
-                uses the last values in the sample.
-            bootstrap_start, bootstrap_end: bootstrap window (required for the two
-                bootstrap shock types).
+        Parameters
+        ----------
+        horizon1 : int
+            lag; the first ``horizon1`` simulated days are dropped.
+        horizon2 : int
+            days simulated after the lag (usually ``252 + ndays - 1``).
+        ndays : int
+            liquidation period in days.
+        shock_type : str
+            ``"normal"``, ``"custom_normal"``, ``"bootstrap"`` or
+            ``"custom_bootstrap"``.
+        nsims : int
+            number of simulated paths.
+        var_p : float
+            confidence level used for each path's VaR. Defaults to 0.99.
+        start_vals : Sequence | None
+            ``(start, quantile)`` ranks through the sample end. Use
+            ``(start, end, quantile)`` to set both bounds or ``None`` for the
+            final fitted state.
+        bootstrap_start, bootstrap_end : str | None
+            bootstrap window (required for the two
+            bootstrap shock types).
+        shock_uplift_days : int
+            Maximum days to scale immediately after the lag with custom normal shocks.
+        shock_uplift_multiplier : float
+            Factor applied to those shocks. Defaults to the square root of two.
 
-        Returns:
-            A :class:`~volatility_factor.results.VaRResult`.
+        Returns
+        -------
+        VaRResult
+            VaR and a record of the fitted starting values and applied shock settings.
         """
         horizon = horizon1 + horizon2
-        shocks = self._shocks(shock_type, horizon1, horizon2, nsims, bootstrap_start, bootstrap_end)
+        shocks = self._shocks(
+            shock_type, horizon1, horizon2, nsims, bootstrap_start, bootstrap_end,
+            shock_uplift_days, shock_uplift_multiplier,
+        )
+        selection = self._start_spec(start_vals) if start_vals is not None else None
+        selected, residuals, sigmas = self._initial_state(selection)
 
         if self.single_index:
             coefs = np.array(self.coefficients[0]).squeeze()
             mean = np.array(self.constant_mean[0])
-            if start_vals is None:
-                resid_start = self.residuals.iloc[-1, 0]
-                sigma_start = self.conditional_vol.iloc[-1, 0]
-            else:
-                resid_start, sigma_start = self.get_single_index_startvals(start_vals)
             ysims, _, _ = nday_price_sim(horizon=horizon, shocks=shocks, coefs=coefs, mean=mean,
-                                         resid_start=resid_start, sigma_start=sigma_start,
+                                         resid_start=residuals[0], sigma_start=sigmas[0],
                                          nsims=nsims)
             sim_paths = ysims / self.yscale[0]
         else:
-            if start_vals is not None:
-                resid_starts, sigma_starts = self.get_multi_index_startvals(start_vals)
             ysims = np.empty_like(shocks)
             residsims = np.empty_like(shocks)
             sigmasims = np.empty_like(shocks)
             for i in range(len(self.tickers)):
                 coefs = np.array(self.coefficients[i]).squeeze()
                 mean = np.array(self.constant_mean[i])
-                if start_vals is None:
-                    resid_start = self.residuals.iloc[-1, i]
-                    sigma_start = self.conditional_vol.iloc[-1, i]
-                else:
-                    resid_start = resid_starts[i]
-                    sigma_start = sigma_starts[i]
                 ysims[:, :, i], residsims[:, :, i], sigmasims[:, :, i] = nday_price_sim(
                     horizon=horizon, shocks=shocks[:, :, i], coefs=coefs, mean=mean,
-                    resid_start=resid_start, sigma_start=sigma_start, nsims=nsims,
+                    resid_start=residuals[i], sigma_start=sigmas[i], nsims=nsims,
                 )
                 ysims[:, :, i] = ysims[:, :, i] / self.yscale[i]
             sim_paths = np.empty(shape=(nsims, horizon))
@@ -499,9 +601,24 @@ class GarchSim(VarData):
         var = ndaypc.quantile(1 - var_p, interpolation="higher") * 100  # log percent
 
         record = self._result_record(
-            var, horizon1, horizon2, ndays, shock_type, nsims, var_p, start_vals,
+            var, horizon1, horizon2, ndays, shock_type, nsims, var_p, selection,
             bootstrap_start, bootstrap_end,
         )
+        uplift_days = min(shock_uplift_days, horizon2) if shock_type == "custom_normal" else 0
+        # Keep full precision and a consistent cell format across Excel and Parquet.
+        fitted_state = zip(self.tickers, residuals, sigmas, self.yscale, strict=True)
+        starting_values = {
+            ticker: {"residual": float(residual), "volatility": float(sigma), "return_scale": scale}
+            for ticker, residual, sigma, scale in fitted_state
+        }
+        record.update({
+            "RandomSeed": self.random_seed,
+            "StartingValueEnd": selection[1] if selection is not None else None,
+            "StartingValueSelectedDate": selected.strftime("%Y-%m-%d"),
+            "StartingValues": json.dumps(starting_values),
+            "ShockUpliftDays": uplift_days,
+            "ShockUpliftMultiplier": shock_uplift_multiplier if uplift_days else 1.0,
+        })
         return VaRResult(record=record, sim_paths=sim_paths, nday_returns=ndaypc, var_by_path=var)
 
     def _result_record(
@@ -513,22 +630,13 @@ class GarchSim(VarData):
         shock_type: str,
         nsims: int,
         var_p: float,
-        start_vals: Sequence | None,
+        selection: tuple[str, str, float] | None,
         bootstrap_start: str | None,
         bootstrap_end: str | None,
     ) -> dict[str, Any]:
-        """Build the result dict for one simulation.
-
-        Args:
-            var: per-path VaR quantiles (log percent).
-            horizon1, horizon2, ndays, shock_type, nsims, var_p, start_vals,
-                bootstrap_start, bootstrap_end: the simulation settings, recorded as-is.
-
-        Returns:
-            Dict of settings, convergence codes, and log and arithmetic VaR at the 50th,
-            75th, 95th and 99th percentiles across paths.
-        """
-        is_boot = shock_type in ["bootstrap", "custom_bootstrap"]
+        """Record the simulation settings, convergence codes and VaR percentiles."""
+        is_boot = shock_type in BOOTSTRAP_SHOCK_TYPES
+        quantile = f"{100 * selection[2]:g}" if selection is not None else None
 
         def q(level: float) -> float:
             """Quantile of the per-path VaR at ``level`` (the left tail)."""
@@ -546,18 +654,16 @@ class GarchSim(VarData):
             "MeanModel": self.mean_model,
             "VolatilityModel": self.vol_model,
             "Method": (
-                f"GarchSim_{shock_type}_{str(round(start_vals[1] * 100))}"
-                if start_vals is not None
+                f"GarchSim_{shock_type}_{quantile}"
+                if quantile is not None
                 else f"GarchSim_{shock_type}"
             ),
             "Horizon1": horizon1,
             "Horizon2": horizon2,
             "NDays": ndays,
             "Simulations": nsims,
-            "StartingValueQ": (
-                str(round(start_vals[1] * 100)) + "Q" if start_vals is not None else "None"
-            ),
-            "StartingValueDate": start_vals[0] if start_vals is not None else "None",
+            "StartingValueQ": f"{quantile}Q" if quantile is not None else "None",
+            "StartingValueDate": selection[0] if selection is not None else "None",
             "ConvergencyCode": ";".join([str(x) for x in self.convergence_codes]),
             "LogVaR_50": round(q(0.50) * -1, 4),
             "LogVaR_75": round(q(0.75) * -1, 4),

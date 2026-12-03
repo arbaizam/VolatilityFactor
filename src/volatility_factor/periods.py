@@ -15,14 +15,22 @@ def create_periods(
 ) -> tuple[list[list[str]], list[list[str]]]:
     """Sample windows and their forecast windows, most recent first.
 
-    Args:
-        last_sample_date: ``YYYY-MM-DD`` of the last sample date.
-        periods: number of sample/forecast pairs to return.
-        forecast_mos: months in each forecast window.
-        forecast_lag: months between the sample end and the forecast start.
-        sample_yrs: years in each sample window.
+    Parameters
+    ----------
+    last_sample_date : str
+        ``YYYY-MM-DD`` of the last sample date.
+    periods : int
+        number of sample/forecast pairs to return.
+    forecast_mos : int
+        months in each forecast window.
+    forecast_lag : int
+        months between the sample end and the forecast start.
+    sample_yrs : int
+        years in each sample window.
 
-    Returns:
+    Returns
+    -------
+    tuple[list[list[str]], list[list[str]]]
         ``(sample_periods, forecast_periods)``, each a list of ``[start, end]`` strings.
     """
     sample_end_dates = pd.date_range(
@@ -59,7 +67,9 @@ def get_stress_range_multi(
     deviation is computed from the window's constituent volatilities and the full-period
     correlation matrix.
 
-    Returns:
+    Returns
+    -------
+    list[str]
         ``[start, end]`` of the selected window.
     """
     period_start = pd.Series(returns[start:end].index).to_list()
@@ -115,12 +125,18 @@ def get_stress_range(
 def _select_stress_window(std: list, stress_range: list, alpha: float) -> list[str]:
     """Pick the window whose volatility is at the ``alpha`` quantile.
 
-    Args:
-        std: volatility of each candidate window.
-        stress_range: ``[start, end]`` of each candidate window.
-        alpha: quantile to select (``higher`` interpolation).
+    Parameters
+    ----------
+    std : list
+        volatility of each candidate window.
+    stress_range : list
+        ``[start, end]`` of each candidate window.
+    alpha : float
+        quantile to select (``higher`` interpolation).
 
-    Returns:
+    Returns
+    -------
+    list[str]
         ``[start, end]`` as ``YYYY-MM-DD`` strings.
     """
     std_ser = pd.Series(std)

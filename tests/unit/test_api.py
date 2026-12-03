@@ -1,8 +1,9 @@
-"""Fast tests for the public API: data/config resolution, chaining, validation, plots."""
+"""Fast tests for config, pricing, models, validation and plots."""
 
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -30,7 +31,7 @@ SAMPLE = ("2016-01-01", "2024-12-31")
 
 
 # --------------------------------------------------------------------- config
-def test_config_parsing(config):
+def test_config_parsing(config: Config) -> None:
     """Factors, weights, settings and paths are read from the config."""
     assert list(config.factors) == ["G1P0", "G6P0[50];G9P0[50]", "agy_cmo", "three_way"]
     f = config.factor("three_way")
@@ -42,16 +43,13 @@ def test_config_parsing(config):
     assert config.find_factor_id(["XXXX"]) is None
 
 
-def test_config_chaining_is_immutable(config):
-    """with_garch/with_factors return copies and leave the original alone."""
-    smaller = config.with_garch(nsims=10).with_factors("agy_cmo")
-    assert smaller.garch.nsims == 10 and list(smaller.factors) == ["agy_cmo"]
-    assert config.garch.nsims == 2000 and len(config.factors) == 4
+def test_unknown_config_factor(config: Config) -> None:
+    """An unknown factor raises an error listing the configured IDs."""
     with pytest.raises(KeyError, match="Known ids"):
         config.factor("nope")
 
 
-def test_config_periods(config):
+def test_config_periods(config: Config) -> None:
     """Config.periods() returns the expected latest windows."""
     samples, forecasts = config.periods()
     assert samples[0] == ["2016-01-01", "2024-12-31"]
@@ -59,7 +57,9 @@ def test_config_periods(config):
 
 
 # ----------------------------------------------------------------------- data
-def test_data_resolution_order(pricing, config, monkeypatch, tmp_path):
+def test_data_resolution_order(
+    pricing: PricingData, config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Data comes from use_data, then the environment variable, then the config."""
     small = pricing.filter(tickers=["CMOS"])
     assert get_data() is pricing  # set by the autouse fixture
@@ -78,7 +78,7 @@ def test_data_resolution_order(pricing, config, monkeypatch, tmp_path):
     assert len(get_data(config=config)) == len(pricing)
 
 
-def test_data_argument_forms(pricing):
+def test_data_argument_forms(pricing: PricingData) -> None:
     """A DataFrame, a path and a PricingData give the same prices."""
     frame = pricing.filter(tickers=["M0A0"]).frame
     a = VarData("M0A0", data=frame).price_matrix
@@ -88,13 +88,13 @@ def test_data_argument_forms(pricing):
     pd.testing.assert_frame_equal(b, c)
 
 
-def test_missing_ticker_message(pricing):
+def test_missing_ticker_message(pricing: PricingData) -> None:
     """An unknown ticker raises a KeyError naming it."""
     with pytest.raises(KeyError, match="NOPE"):
         _ = VarData("NOPE").price_matrix
 
 
-def test_from_frame_handles_text_prices():
+def test_from_frame_handles_text_prices() -> None:
     """Text prices with thousands separators are parsed."""
     df = pd.DataFrame({
         "Date": ["2024-01-02", "2024-01-03"], "Ticker": ["X", "X"], "Source": "s",
@@ -106,7 +106,7 @@ def test_from_frame_handles_text_prices():
 
 
 # -------------------------------------------------------------------- VarData
-def test_weights_rules():
+def test_weights_rules() -> None:
     """Weight defaults and validation errors."""
     assert VarData("M0A0").weights.tolist() == 1
     assert VarData("M0A0", weights=2).weights.tolist() == 1  # ignored for one ticker
@@ -120,7 +120,7 @@ def test_weights_rules():
         VarData({"G6P0"})
 
 
-def test_from_id_and_descriptions():
+def test_from_id_and_descriptions() -> None:
     """from_id sets tickers, weights and id; descriptions are formatted."""
     v = VarData.from_id("three_way")
     assert v.tickers == ["G1P0", "G2P0", "CMOS"]
@@ -129,7 +129,38 @@ def test_from_id_and_descriptions():
     assert VarData.from_id("agy_cmo").weight_description == "1"
 
 
-def test_changing_tickers_clears_cache():
+def test_construct_from_configured_description(pricing: PricingData) -> None:
+    """A configured description selects the same portfolio and settings as the factor ID."""
+    config = Config.from_dict({"var_settings": {
+        "agency": {"tickers": ["G1P0", "CMOS"], "weights": [0.7, 0.3], "ndays": [10],
+                   "description": "Agency Bond and CMO Portfolio"},
+        "cmo": {"tickers": ["CMOS"], "ndays": [10]},
+    }})
+    portfolio = VarData.from_description(" agency bond and cmo portfolio ", data=pricing, config=config)
+    assert portfolio.volatility_factor_id == "agency"
+    assert portfolio.tickers == ["G1P0", "CMOS"] and portfolio.weights.tolist() == [0.7, 0.3]
+    assert portfolio.description == "Agency Bond and CMO Portfolio (G1P0;CMOS)"
+    assert "Agency Bond and CMO Portfolio" in portfolio.plot_price().layout.title.text
+    cmo = VarData.from_id("cmo", data=pricing, config=config)
+    assert cmo.description == "ICE BofA US Agency CMO Index (CMOS)"
+    garch = GarchSim.from_description(
+        "Agency Bond and CMO Portfolio", data=pricing, config=config,
+        sample_start=SAMPLE[0], sample_end=SAMPLE[1],
+    )
+    assert isinstance(garch, GarchSim) and garch.tickers == portfolio.tickers
+
+
+def test_description_lookup_reports_unknown_or_ambiguous_matches() -> None:
+    """Require a unique configured description."""
+    data = {"tickers": ["G1P0"], "ndays": [10], "description": "Agency"}
+    config = Config.from_dict({"var_settings": {"first": data, "second": {**data, "description": "AGENCY"}}})
+    with pytest.raises(KeyError, match="Unknown factor description"):
+        config.factor_by_description("Other")
+    with pytest.raises(ValueError, match="Matching IDs: first, second"):
+        config.factor_by_description("agency")
+
+
+def test_changing_tickers_clears_cache() -> None:
     """Changing tickers recomputes the price matrix."""
     v = VarData("M0A0")
     first = v.price_matrix
@@ -138,21 +169,21 @@ def test_changing_tickers_clears_cache():
     assert list(v.price_matrix.columns) == ["CMOS"] and first.columns.tolist() == ["M0A0"]
 
 
-# ---------------------------------------------------------------- chaining
-def test_chaining_garch_shares_data_and_cache():
-    """VarData.garch() reuses the data and computed matrices."""
+# --------------------------------------------------------------------- models
+def test_garch_factory_preserves_portfolio() -> None:
+    """The model factory passes through the portfolio, data and config."""
     base = VarData.from_id("G6P0[50];G9P0[50]")
     _ = base.price_matrix
     garch = base.garch(*SAMPLE)
     assert isinstance(garch, GarchSim)
     assert garch.data is base.data
-    assert garch.__dict__["price_matrix"] is base.__dict__["price_matrix"]
+    pd.testing.assert_frame_equal(garch.price_matrix, base.price_matrix)
     assert garch.volatility_factor_id == "G6P0[50];G9P0[50]"
 
 
-def test_garch_fit_exposes_arch_result():
+def test_garch_fit_exposes_arch_result() -> None:
     """GarchFit passes attributes through to the arch result."""
-    garch = GarchSim.from_id("agy_cmo", sample_start=SAMPLE[0], sample_end=SAMPLE[1]).fit()
+    garch = GarchSim.from_id("agy_cmo", sample_start=SAMPLE[0], sample_end=SAMPLE[1])
     fit = garch.fits["CMOS"]
     assert fit.aic == fit.result.aic  # delegated attribute
     assert "omega" in fit.params.index
@@ -162,27 +193,28 @@ def test_garch_fit_exposes_arch_result():
     assert "summary" in dir(fit)
 
 
-def test_changing_sample_refits():
+def test_changing_sample_refits() -> None:
     """Changing the sample window refits the models."""
-    garch = GarchSim("CMOS", None, *SAMPLE).fit()
+    garch = GarchSim("CMOS", None, *SAMPLE)
     first = garch.fits["CMOS"]
-    garch.with_sample("2015-01-01", "2023-12-31")
+    garch.sample_start = "2015-01-01"
+    garch.sample_end = "2023-12-31"
     assert garch.fits["CMOS"] is not first
     assert garch.training_data.index.min() >= pd.Timestamp("2015-01-01")
 
 
-def test_simulate_result_object():
+def test_simulate_result_object() -> None:
     """VaRResult acts like a dict and keeps the simulated paths."""
     res = GarchSim("CMOS", None, *SAMPLE).simulate(63, 261, 10, "normal", nsims=200)
     assert res["VaR_99"] == res.var(0.99) == res.to_dict()["VaR_99"]
     assert res.sim_paths.shape == (200, 324)
     assert list(res)[:3] == ["Tickers", "Weights", "SampleStart"]
-    tagged = res.with_metadata(Method="custom", Volatility_Factor_ID="agy_cmo")
-    assert tagged["Method"] == "custom" and res["Method"] == "GarchSim_normal"
-    assert list(tagged)[-1] == "Volatility_Factor_ID"
+    record = res.to_dict()
+    record["Method"] = "custom"
+    assert res["Method"] == "GarchSim_normal"
 
 
-def test_simulate_validation():
+def test_simulate_validation() -> None:
     """Bad shock types, missing bootstrap windows and bad dates raise."""
     garch = GarchSim("CMOS", None, *SAMPLE)
     with pytest.raises(ValueError, match="shock_type"):
@@ -193,17 +225,20 @@ def test_simulate_validation():
         GarchSim("CMOS", None, "2016/01/01", SAMPLE[1])
 
 
-def test_backtest_chaining_resets_results():
-    """with_var/with_window clear cached results."""
+def test_backtest_settings_reset_results() -> None:
+    """Changing VaR or the window clears cached results."""
     bt = VarData("CMOS").backtest(10, var=2.0, start_date="2022-01-01", end_date="2022-12-31")
     breaks_2 = bt.exceptions
-    assert bt.with_var(0.5).exceptions > breaks_2
-    assert bt.with_window("2023-01-01", "2023-12-31").nday_price_return.index.min().year == 2023
+    bt.var = 0.5
+    assert bt.exceptions > breaks_2
+    bt.start_date = "2023-01-01"
+    bt.end_date = "2023-12-31"
+    assert bt.nday_price_return.index.min().year == 2023
     with pytest.raises(ValueError, match="var is required"):
         _ = VarBacktest("CMOS", 10).var_pct
 
 
-def test_log_likelihood_transition_statistics():
+def test_log_likelihood_transition_statistics() -> None:
     """Alternating outcomes have four transitions of each kind and no self-transitions."""
     result = log_likelihood_test([1, 0] * 4 + [1], converge_rate=0.25)
     fitted = 5 * math.log(5 / 9) + 4 * math.log(4 / 9)
@@ -217,7 +252,7 @@ def test_log_likelihood_transition_statistics():
 
 
 @pytest.mark.parametrize("breaks", [[], [0] * 30, [1] * 30])
-def test_log_likelihood_with_no_variation(breaks):
+def test_log_likelihood_with_no_variation(breaks: list[int]) -> None:
     """Coverage can use constant outcomes; a transition test requires both states."""
     result = log_likelihood_test(breaks)
     assert result["Observations"] == len(breaks)
@@ -228,7 +263,7 @@ def test_log_likelihood_with_no_variation(breaks):
     assert result["Independence"] is None
 
 
-def test_run_backtests_pads_incomplete_window(pricing):
+def test_run_backtests_pads_incomplete_window(pricing: PricingData) -> None:
     """Forecast windows past the last price are padded (or not)."""
     last = pricing.date_range("CMOS")[1]
     results = pd.DataFrame([{
@@ -248,7 +283,7 @@ def test_run_backtests_pads_incomplete_window(pricing):
     assert no_pad["Date"].max() == last
 
 
-def test_run_backtests_with_no_observations():
+def test_run_backtests_with_no_observations() -> None:
     """A forecast after the available prices has no statistics or independence decision."""
     results = pd.DataFrame([{
         "Volatility_Factor_ID": "agy_cmo", "Tickers": "CMOS", "Weights": "1",
@@ -264,9 +299,11 @@ def test_run_backtests_with_no_observations():
     assert run_backtests(results, pad_incomplete=False).detail.empty
 
 
-def test_garch_save_without_results(config, pricing, tmp_path):
+def test_garch_save_without_results(config: Config, pricing: PricingData, tmp_path: Path) -> None:
     """An entirely skipped run publishes QA and keeps the last successful results."""
-    cfg = config.with_factors("agy_cmo")
+    cfg = Config.from_dict(
+        {**config.raw, "var_settings": {"agy_cmo": config.raw["var_settings"]["agy_cmo"]}}
+    )
     recent = pricing.filter(tickers=["CMOS"], start="2024-12-26", end="2024-12-31")
     run = vf.run_garch_var(cfg, data=recent, verbose=False)
     assert run.results.empty and not run.qa.empty
@@ -282,13 +319,13 @@ def test_garch_save_without_results(config, pricing, tmp_path):
     pd.testing.assert_frame_equal(pd.read_excel(tmp_path / "QA1_batch.xlsx"), run.qa)
 
 
-def test_monitoring_periods_from_config(config):
+def test_monitoring_periods_from_config(config: Config) -> None:
     """MonitoringPeriods.from_config uses the config's sample end."""
     p = MonitoringPeriods.from_config(config, n_quarters=2)
     assert p.full == ("2016-01-01", "2024-12-31") and len(p.quarters) == 2
 
 
-def test_drawdown_report():
+def test_drawdown_report() -> None:
     """Check weighted losses, quarter boundaries, and factors without observations."""
     dates = pd.bdate_range("2024-12-17", "2025-01-03").difference(
         pd.DatetimeIndex(["2024-12-25", "2025-01-01"])
@@ -306,7 +343,8 @@ def test_drawdown_report():
         "annual": {"tickers": ["B"], "ndays": [252]},
     }})
     periods = MonitoringPeriods.from_sample_end("2024-12-31", n_quarters=2)
-    result = vf.monitoring.drawdown_report(periods, quarters=[2, 1], config=cfg, data=prices)
+    windows = {quarter: periods.quarter(quarter) for quarter in [2, 1]}
+    result = vf.monitoring.drawdown_report(windows, config=cfg, data=prices)
     assert list(result["Quarter"]) == [1, 1, 2, 2]
     assert set(result["Volatility_Factor_ID"]) == {"portfolio", "gain"}
 
@@ -328,16 +366,15 @@ def test_drawdown_report():
     unavailable = result[result["Quarter"] == 2]
     assert (unavailable["Observations"] == 0).all()
     assert unavailable.loc[:, "Worst 10-Day Log Return":].isna().all().all()
-    empty = vf.monitoring.drawdown_report(
-        periods, quarters=[1], config=cfg.with_factors("annual"), data=prices,
-    )
+    annual = Config.from_dict({"var_settings": {"annual": {"tickers": ["B"], "ndays": [252]}}})
+    empty = vf.monitoring.drawdown_report({1: windows[1]}, config=annual, data=prices)
     assert empty.empty and list(empty) == list(result)
-    with pytest.raises(ValueError, match="Quarter 0"):
-        vf.monitoring.drawdown_report(periods, quarters=[0], config=cfg, data=prices)
+    with pytest.raises(ValueError, match="start on or before"):
+        vf.monitoring.drawdown_report({1: tuple(reversed(windows[1]))}, config=cfg, data=prices)
 
 
 # ---------------------------------------------------------------------- plots
-def test_plots_return_figures():
+def test_plots_return_figures() -> None:
     """Every chart function returns a Plotly figure with the expected traces."""
     bt = VarData.from_id("G6P0[50];G9P0[50]").backtest(
         10, var=1.0, start_date="2022-01-01", end_date="2023-12-31", var_is_log=False
@@ -366,7 +403,7 @@ def test_plots_return_figures():
     assert [t.line.color for t in figs[5].data] == ["#003359", "#058AA8", "#AAAD00"]
 
 
-def test_backtest_plot_loss_colors():
+def test_backtest_plot_loss_colors() -> None:
     """Highlight breaks in red and keep an exact-threshold loss in the negative series."""
     prices = pd.DataFrame({
         "Date": pd.bdate_range("2025-01-06", periods=4),
@@ -380,7 +417,7 @@ def test_backtest_plot_loss_colors():
     assert breaks.marker.symbol == "x"
 
 
-def test_public_api_exports():
+def test_public_api_exports() -> None:
     """Every name in __all__ exists."""
     for name in vf.__all__:
         assert hasattr(vf, name), name

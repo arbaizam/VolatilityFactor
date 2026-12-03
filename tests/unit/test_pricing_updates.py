@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import pandas as pd
 import pytest
 
@@ -9,7 +12,7 @@ from volatility_factor import PricingData, get_data, prepare_pricing_update, upd
 from volatility_factor.data import PRICE_COLUMNS
 
 
-def test_latest_observations_uses_valid_prices_and_lists_each_source():
+def test_latest_observations_uses_valid_prices_and_lists_each_source() -> None:
     """Report one row per ticker and source even when a series has no usable price."""
     data = PricingData.from_frame(pd.DataFrame([
         ("2025-01-02", "A", "ICE", "Original", 99.5),
@@ -34,7 +37,7 @@ def test_latest_observations_uses_valid_prices_and_lists_each_source():
     assert pd.isna(series.loc[("B", "ICE"), "LastObservation"])
 
 
-def test_prepare_pricing_update_applies_vendor_and_calendar_rules(tmp_path):
+def test_prepare_pricing_update_applies_vendor_and_calendar_rules(tmp_path: Path) -> None:
     """Read the two photographed layouts and preserve the pricing-calendar exceptions."""
     ice = tmp_path / "ice.xlsx"
     pd.DataFrame([
@@ -74,7 +77,7 @@ def test_prepare_pricing_update_applies_vendor_and_calendar_rules(tmp_path):
     }
 
 
-def test_conflicting_vendor_rows_raise_before_writing(tmp_path):
+def test_conflicting_vendor_rows_raise_before_writing(tmp_path: Path) -> None:
     """Conflicting vendor rows stop the update before the existing file is opened."""
     old = tmp_path / "pricing.csv"
     old.write_text(
@@ -92,7 +95,7 @@ def test_conflicting_vendor_rows_raise_before_writing(tmp_path):
     assert old.read_bytes() == original
 
 
-def test_update_pricing_data_preview_publish_and_override(tmp_path):
+def test_update_pricing_data_preview_publish_and_override(tmp_path: Path) -> None:
     """Append new keys, apply explicit revisions and refresh cached reads after publication."""
     old = tmp_path / "pricing_data_combined.csv"
     original_price = 1.2345678901234567
@@ -132,7 +135,9 @@ def test_update_pricing_data_preview_publish_and_override(tmp_path):
     pd.testing.assert_frame_equal(repeated.frame, updated.frame)
 
 
-def test_in_place_update_cleans_up_after_failed_write(tmp_path, monkeypatch):
+def test_in_place_update_cleans_up_after_failed_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An interrupted CSV write leaves the old file available and a retry can succeed."""
     old = tmp_path / "pricing.csv"
     old.write_text(
@@ -143,7 +148,7 @@ def test_in_place_update_cleans_up_after_failed_write(tmp_path, monkeypatch):
     vendor.write_text("Date,Jumbo2.0\n2025-01-03,101\n", encoding="utf-8")
     original = old.read_bytes()
 
-    def fail_save(*args, **kwargs):
+    def fail_save(*args: Any, **kwargs: Any) -> None:
         """Fail while writing before the staged CSV can be published."""
         raise OSError("failed to save pricing data")
 

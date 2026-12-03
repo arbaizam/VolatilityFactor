@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from volatility_factor import (
+    Config,
+    GarchRun,
     GarchSim,
     MonitoringPeriods,
     NonParametricVar,
+    PricingData,
     VarBacktest,
     VarData,
     create_periods,
@@ -34,9 +39,13 @@ START_VALS = ["2024-01-01", 0.5]
 BOOT = ("2024-07-01", "2024-12-31")
 PATH_SAMPLE = np.ix_([0, 1, 19, 101, 250, 499, 750, 999], [0, 62, 63, 67, 68, 161, 322, 323])
 FLOAT_TOLERANCE = 1e-12
+GARCH_AUDIT_COLUMNS = {
+    "RandomSeed", "StartingValueEnd", "StartingValueSelectedDate", "StartingValues",
+    "ShockUpliftDays", "ShockUpliftMultiplier",
+}
 
 
-def assert_same(actual, expected, path="value", *, approximate=False):
+def assert_same(actual: Any, expected: Any, path: str="value", *, approximate: bool=False) -> None:
     """Compare recursively, allowing small roundoff for unrounded calculations."""
     if isinstance(expected, pd.DataFrame):
         pd.testing.assert_frame_equal(
@@ -73,7 +82,7 @@ def assert_same(actual, expected, path="value", *, approximate=False):
 
 
 # --------------------------------------------------------------------------- #
-def test_vardata(golden):
+def test_vardata(golden: Callable[[str], Any]) -> None:
     """Verify price inputs, calculated returns, descriptions and factor IDs."""
     g = golden("vardata")
     for key, (tickers, weights) in PORTFOLIOS.items():
@@ -87,7 +96,7 @@ def test_vardata(golden):
         assert VarData("M0A0").volatility_factor_id == g["single"]["volatility_factor_id"]
 
 
-def test_garch_fit(golden):
+def test_garch_fit(golden: Callable[[str], Any]) -> None:
     """Verify fitted frames, coefficients, scales and convergence codes."""
     g = golden("garch_fit")
     for key, (tickers, weights) in PORTFOLIOS.items():
@@ -99,7 +108,7 @@ def test_garch_fit(golden):
         assert_same(getattr(model, attr), expected, f"constant.{attr}", approximate=True)
 
 
-def test_simulations(golden):
+def test_simulations(golden: Callable[[str], Any]) -> None:
     """Verify rounded VaR and sample paths for every shock type and starting rule."""
     g = golden("simulations")
     for key, (tickers, weights) in PORTFOLIOS.items():
@@ -112,7 +121,8 @@ def test_simulations(golden):
                 res = model.simulate(horizon1=63, horizon2=261, ndays=10, shock_type=shock,
                                      nsims=1000, start_vals=sv, **kwargs)
                 expected = g[(key, shock, sv is not None)]
-                assert_same(res.to_dict(), expected["dict"], f"{key}/{shock}/{sv}")
+                reference_fields = {k: v for k, v in res.items() if k not in GARCH_AUDIT_COLUMNS}
+                assert_same(reference_fields, expected["dict"], f"{key}/{shock}/{sv}")
                 assert res.sim_paths.shape == expected["sim_paths_shape"]
                 assert_same(res.sim_paths[PATH_SAMPLE], expected["path_sample"],
                             f"{key}/{shock}/{sv}/paths", approximate=True)
@@ -120,13 +130,15 @@ def test_simulations(golden):
     res = GarchSim("M0A0", None, *SAMPLE).simulate(
         horizon1=63, horizon2=503, ndays=252, shock_type="custom_normal", nsims=10000,
         start_vals=["2024-01-01", 0.95], var_p=0.95)
-    assert_same(res.to_dict(), g[("single", "custom_normal_10k_252")]["dict"])
+    assert_same({k: v for k, v in res.items() if k not in GARCH_AUDIT_COLUMNS},
+                g[("single", "custom_normal_10k_252")]["dict"])
     res = GarchSim("M0A0", None, *SAMPLE, mean_model="Constant").simulate(
         horizon1=63, horizon2=261, ndays=10, shock_type="normal", nsims=1000)
-    assert_same(res.to_dict(), g[("single_constant_mean", "normal")]["dict"])
+    assert_same({k: v for k, v in res.items() if k not in GARCH_AUDIT_COLUMNS},
+                g[("single_constant_mean", "normal")]["dict"])
 
 
-def test_bootstrap(golden):
+def test_bootstrap(golden: Callable[[str], Any]) -> None:
     """Circular block bootstrap results match exactly."""
     g = golden("bootstrap")
     for key, (tickers, weights) in PORTFOLIOS.items():
@@ -134,7 +146,7 @@ def test_bootstrap(golden):
         assert_same(res, g[key], key)
 
 
-def test_periods(golden):
+def test_periods(golden: Callable[[str], Any]) -> None:
     """Sample/forecast windows and stress windows match exactly."""
     g = golden("periods")
     assert_same(list(create_periods("2024-12-31", 3, 12, 3, 9)), list(g["periods_a"]))
@@ -146,7 +158,7 @@ def test_periods(golden):
     assert get_stress_range_multi(returns, *SAMPLE, weights=multi.weights, ndays=126) == g["stress_multi"]
 
 
-def test_backtest(golden):
+def test_backtest(golden: Callable[[str], Any]) -> None:
     """Backtest return, exception and shortfall series match exactly."""
     g = golden("backtest")
     cases = {
@@ -172,26 +184,26 @@ def test_backtest(golden):
 
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
-def garch_run(config, pricing):
+def garch_run(config: Config, pricing: PricingData) -> GarchRun:
     """One full GARCH run on the test config, shared by the pipeline tests."""
     return run_garch_var(config, pricing, verbose=False)
 
 
-def test_pipeline_garch(golden, garch_run):
+def test_pipeline_garch(golden: Callable[[str], Any], garch_run: GarchRun) -> None:
     """The GARCH run's wide results, long format and QA match exactly."""
     g = golden("pipeline")
-    assert_same(garch_run.results, g["wide"], "wide")
-    assert_same(garch_run.long, g["long"], "long")
+    assert_same(garch_run.results.drop(columns=list(GARCH_AUDIT_COLUMNS)), g["wide"], "wide")
+    assert_same(garch_run.long.drop(columns=list(GARCH_AUDIT_COLUMNS)), g["long"], "long")
     assert_same(garch_run.qa, g["qa"], "qa")
 
 
-def test_pipeline_bootstrap(golden, config, pricing):
+def test_pipeline_bootstrap(golden: Callable[[str], Any], config: Config, pricing: PricingData) -> None:
     """The configured bootstrap run matches exactly."""
     g = golden("pipeline")
     assert_same(run_circular_bootstrap(config, pricing, nboot=500).results, g["bootstrap"])
 
 
-def test_pipeline_backtest(golden, garch_run):
+def test_pipeline_backtest(golden: Callable[[str], Any], garch_run: GarchRun) -> None:
     """Verify return details and the observation counts behind the statistical tests."""
     g = golden("pipeline")["backtest"]
     run = garch_run.backtest()
@@ -209,12 +221,12 @@ def test_pipeline_backtest(golden, garch_run):
 
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
-def periods():
+def periods() -> MonitoringPeriods:
     """Monitoring windows for a 2024-12-31 sample end."""
     return MonitoringPeriods.from_sample_end("2024-12-31", sample_years=9)
 
 
-def test_monitoring_periods(periods):
+def test_monitoring_periods(periods: MonitoringPeriods) -> None:
     """Monitoring windows are the expected full sample, last year and quarters."""
     assert periods.full == ("2016-01-01", "2024-12-31")
     assert periods.start == ("2024-01-01", "2024-12-31")
@@ -225,7 +237,7 @@ def test_monitoring_periods(periods):
     )
 
 
-def test_monitoring_ftest(golden, periods):
+def test_monitoring_ftest(golden: Callable[[str], Any], periods: MonitoringPeriods) -> None:
     """F-test report matches; configured weights change only the unequal-weight factor."""
     expected = golden("monitoring")["fstats"]
     assert_same(monitoring.f_test_report(periods, use_config_weights=False), expected, approximate=True)
@@ -235,19 +247,34 @@ def test_monitoring_ftest(golden, periods):
     assert not weighted.loc["three_way"].equals(expected.loc["three_way"])
 
 
-def test_monitoring_exceptions(golden, periods, config):
+def test_monitoring_exceptions(
+    golden: Callable[[str], Any], periods: MonitoringPeriods, config: Config
+) -> None:
     """One-day and n-day exception reports and shortfalls match exactly."""
     g = golden("monitoring")
-    nsims = config.garch.nsims
-    assert_same(
-        monitoring.one_day_exceptions(periods, nsims=nsims, use_config_weights=False),
-        g["one_day_exceptions"],
+    quarters = range(1, 5)
+    windows = [periods.quarter(quarter) for quarter in quarters]
+    start_vals = (periods.start[0], config.garch.start_point_quantiles[0])
+    report = monitoring.exception_report(
+        windows, ndays=1, sample_window=periods.full, start_vals=start_vals, use_config_weights=False,
     )
+    expected = g["one_day_exceptions"]
+    for quarter, (start, _) in zip(quarters, windows, strict=True):
+        rows = report.loc[report["ForecastStart"].eq(start)]
+        assert rows["Volatility_Factor_ID"].tolist() == expected["ID"].tolist()
+        assert rows["NDayVaR"].tolist() == expected["1-Day_VaR"].tolist()
+        assert rows["TotalExceptions"].tolist() == expected[f"Exception_Q{quarter}"].tolist()
+    multidate_window = (periods.quarter(2)[0], periods.quarter(3)[1])
     assert_same(
-        monitoring.nday_exceptions(periods, quarter=3, nsims=nsims, use_config_weights=False),
-        g["nday_exceptions"],
+        monitoring.exception_report(
+            [multidate_window], ndays=[10, 252], sample_window=periods.full,
+            start_vals=start_vals, use_config_weights=False,
+        ),
+        g["nday_exceptions"].reset_index(drop=True),
     )
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        shortfall = monitoring.shortfall_report("G0BA", periods, quarter=3, nsims=nsims)
+        shortfall = monitoring.shortfall_report(
+            "G0BA", multidate_window, sample_window=periods.full, start_vals=("2022-01-01", 0.50),
+        )
     assert_same(shortfall, g["shortfall"])

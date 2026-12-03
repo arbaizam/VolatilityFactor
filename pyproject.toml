@@ -60,8 +60,8 @@ target-version = "py310"
 extend-exclude = ["lending_value"]
 
 [tool.ruff.lint]
-# D1xx: every module, class, function and method needs a docstring.
-select = ["E", "F", "I", "UP", "B", "D1"]
+# Require docstrings, NumPy section headings, and parameter and return annotations.
+select = ["E", "F", "I", "UP", "B", "D1", "D405", "D406", "D407", "D409", "ANN001", "ANN002", "ANN003", "ANN2"]
 
 [tool.ruff.lint.pydocstyle]
-convention = "google"
+convention = "numpy"

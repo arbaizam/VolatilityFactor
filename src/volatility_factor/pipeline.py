@@ -1,10 +1,11 @@
 """Config-driven model runs: every configured factor, window and setting in one call.
 
-Typical use::
-
-    run = run_garch_var().save()          # GARCH VaR for every configured factor
-    run.backtest().save()                 # backtest every VaR over its forecast window
-    run_circular_bootstrap().save()       # circular block bootstrap VaR
+Examples
+--------
+>>> run = run_garch_var()
+>>> run.save()
+>>> backtest = run.backtest()
+>>> backtest.save()
 """
 
 from __future__ import annotations
@@ -18,12 +19,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from volatility_factor._var_inputs import VaRFile
 from volatility_factor.backtesting import BacktestRun, run_backtests
-from volatility_factor.config import Config, FactorConfig, get_config
-from volatility_factor.data import PricingData, get_data
+from volatility_factor.config import Config, ConfigLike, FactorConfig, get_config
+from volatility_factor.data import DataLike, PricingData, get_data
 from volatility_factor.garch import GarchSim
 from volatility_factor.nonparametric import NonParametricVar
-from volatility_factor.results import to_long
+from volatility_factor.results import CONFIDENCE_LEVELS, to_long
 
 
 def _output_file(output_file: str | os.PathLike | None, config: Config) -> Path:
@@ -37,11 +39,16 @@ def _output_file(output_file: str | os.PathLike | None, config: Config) -> Path:
 class GarchRun:
     """Output of :func:`run_garch_var`.
 
-    Attributes:
-        results: one row per simulated VaR (the wide layout saved to Excel).
-        qa: sample-coverage QA failures (factors skipped for a window).
-        config: the config used.
-        data: the pricing data used.
+    Attributes
+    ----------
+    results : pandas.DataFrame
+        one row per simulated VaR (the wide layout saved to Excel).
+    qa : pandas.DataFrame
+        sample-coverage QA failures (factors skipped for a window).
+    config : Config
+        the config used.
+    data : PricingData
+        the pricing data used.
     """
 
     results: pd.DataFrame
@@ -54,11 +61,18 @@ class GarchRun:
         """Results melted to one row per VaR quantile (see :func:`to_long`)."""
         return to_long(self.results)
 
-    def save(self, output_file: str | os.PathLike | None = None) -> GarchRun:
+    def save(self, output_file: str | os.PathLike | None = None) -> None:
         """Write the Excel and parquet results and the sample-coverage workbook.
 
-        Raises:
-            ValueError: when there are no results. The QA workbook records the run.
+        Parameters
+        ----------
+        output_file : str or path-like, optional
+            Output stem. Defaults to the configured output file.
+
+        Raises
+        ------
+        ValueError
+            when there are no results. The QA workbook records the run.
         """
         path = _output_file(output_file, self.config)
         qa_file = path.parent / f"QA1_{path.name}.xlsx"
@@ -77,13 +91,12 @@ class GarchRun:
             excel_stage.replace(path.parent / excel_stage.name)
             parquet_stage.replace(path.parent / parquet_stage.name)
             qa_stage.replace(qa_file)
-        return self
 
-    def backtest(self, **kwargs: Any) -> BacktestRun:
-        """Backtest these results (see :func:`run_backtests`)."""
+    def backtest(self, *, var_file: VaRFile | None = None, **kwargs: Any) -> BacktestRun:
+        """Backtest these results or a supplied VaR CSV."""
         kwargs.setdefault("data", self.data)
         kwargs.setdefault("config", self.config)
-        return run_backtests(self.results, **kwargs)
+        return run_backtests(self.results if var_file is None else None, var_file=var_file, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -93,14 +106,13 @@ class BootstrapRun:
     results: pd.DataFrame
     config: Config
 
-    def save(self, output_file: str | os.PathLike | None = None) -> BootstrapRun:
+    def save(self, output_file: str | os.PathLike | None = None) -> None:
         """Write ``circular_bootstrap_results_<date suffix>.xlsx`` next to the output file."""
         path = _output_file(output_file, self.config)
         self.results.to_excel(
             path.parent / f"circular_bootstrap_results_{path.name.split('_')[-1]}.xlsx",
             index=False,
         )
-        return self
 
 
 def _coverage_failure(
@@ -132,23 +144,29 @@ def _coverage_failure(
 
 
 def run_garch_var(
-    config: Config | str | os.PathLike | None = None,
-    data: Any = None,
+    config: ConfigLike | None = None,
+    data: DataLike | None = None,
     *,
     verbose: bool = True,
 ) -> GarchRun:
-    """GARCH simulation VaR for every factor, liquidation period, sample window and
-    starting-value quantile in the config.
+    """Run GARCH VaR for each configured factor, horizon, window and starting quantile.
 
-    Simulations use ``custom_normal`` shocks and starting values from the last twelve
-    months of the sample at each configured quantile. Windows with incomplete sample
-    coverage are skipped and reported in ``qa``.
+    Starting-state windows, shock distribution and uplift come from the config.
+    Windows with incomplete sample coverage are skipped and reported in ``qa``.
 
-    Args:
-        config: config (path or :class:`Config`); defaults to the active config. Use
-            ``Config.with_garch(...)`` / ``with_factors(...)`` to change run sizes.
-        data: pricing data; defaults to the config's ``pricing_data``.
-        verbose: print progress.
+    Parameters
+    ----------
+    config : ConfigLike | None
+        config or its path; defaults to the active config.
+    data : DataLike | None
+        pricing data; defaults to the config's ``pricing_data``.
+    verbose : bool
+        print progress.
+
+    Returns
+    -------
+    GarchRun
+        Simulation results and sample-coverage QA.
     """
     cfg = get_config(config)
     data = get_data(data, cfg)
@@ -159,6 +177,7 @@ def run_garch_var(
     qa: list[dict[str, Any]] = []
     for factor in cfg.factors.values():
         models: dict[int, GarchSim] = {}  # fitted once per sample window, then reused
+        selections: dict[int, tuple[tuple[str, str], dict[str, Any]]] = {}
         for nday in factor.ndays:
             horizon2 = g.horizon2 + nday - 1
             for idx, (forecast_start, forecast_end) in enumerate(forecast_range):
@@ -166,6 +185,7 @@ def run_garch_var(
                 if idx not in models:
                     models[idx] = GarchSim(factor.ticker_list, factor.weight_list, sample_start,
                                            sample_end, data=data, config=cfg,
+                                           random_seed=g.shocks.random_seed,
                                            volatility_factor_id=factor.volatility_factor_id)
                 garch = models[idx]
                 for start_point_quantile in g.start_point_quantiles:
@@ -177,20 +197,19 @@ def run_garch_var(
                         qa.append(failure)
                         continue
 
-                    start_point_date = (
-                        pd.to_datetime(sample_end) - pd.offsets.MonthBegin(12)
-                    ).strftime("%Y-%m-%d")
-                    start_vals = [start_point_date, start_point_quantile]
+                    if idx not in selections:
+                        selections[idx] = garch.starting_window(g), garch.shock_parameters(g.shocks)
+                    start_window, shocks = selections[idx]
                     result = garch.simulate(
                         horizon1=g.horizon1, horizon2=horizon2, ndays=nday, nsims=g.nsims,
-                        shock_type="custom_normal", start_vals=start_vals,
-                    ).with_metadata(
-                        Volatility_Factor_ID=factor.volatility_factor_id,
-                        ForecastStart=forecast_start,
-                        ForecastEnd=forecast_end,
-                        Method=f"long_term_var_{round(start_point_quantile * 100)}",
+                        start_vals=(*start_window, start_point_quantile), **shocks,
                     )
-                    records.append(result.to_dict())
+                    records.append({
+                        **result,
+                        "Volatility_Factor_ID": factor.volatility_factor_id,
+                        "ForecastStart": forecast_start,
+                        "ForecastEnd": forecast_end,
+                    })
 
                     if verbose:
                         print(f"{factor.ticker_list}: n-days: {nday} | starting quantile: "
@@ -206,14 +225,30 @@ def run_garch_var(
 
 
 def run_circular_bootstrap(
-    config: Config | str | os.PathLike | None = None,
-    data: Any = None,
+    config: ConfigLike | None = None,
+    data: DataLike | None = None,
     *,
     nboot: int = 10_000,
     var_p: float = 0.99,
 ) -> BootstrapRun:
-    """Circular block bootstrap VaR for every factor and liquidation period, using the
-    most recent sample window only."""
+    """Run circular block bootstrap VaR over the most recent sample window.
+
+    Parameters
+    ----------
+    config : ConfigLike, optional
+        Factors, horizons and sample dates. Defaults to the active config.
+    data : DataLike, optional
+        Pricing data to use for the run.
+    nboot : int
+        Number of bootstrap samples.
+    var_p : float
+        VaR confidence level.
+
+    Returns
+    -------
+    BootstrapRun
+        One VaR row per configured factor and liquidation period.
+    """
     cfg = get_config(config)
     data = get_data(data, cfg)
     sample_start, sample_end = cfg.periods()[0][0]
@@ -228,3 +263,39 @@ def run_circular_bootstrap(
             vol.update({"Volatility_Factor_ID": factor.volatility_factor_id})
             rows.append(vol)
     return BootstrapRun(results=pd.DataFrame.from_dict(rows), config=cfg)
+
+
+def run_historical_var(
+    config: ConfigLike | None = None, data: DataLike | None = None
+) -> pd.DataFrame:
+    """Calculate historical VaR for the configured factors and sample windows.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Wide VaR results with the forecast dates and quantiles used by
+        :func:`run_backtests`.
+    """
+    cfg = get_config(config)
+    data = get_data(data, cfg)
+    samples, forecasts = cfg.periods()
+    windows = list(zip(samples, forecasts, strict=True))
+    rows = []
+    for factor in cfg.factors.values():
+        for (start, end), (forecast_start, forecast_end) in windows:
+            model = NonParametricVar(factor.tickers, factor.weights, start, end, data=data, config=cfg)
+            for horizon in factor.ndays:
+                rows.append({
+                    "Volatility_Factor_ID": factor.volatility_factor_id,
+                    "Tickers": model.ticker_description,
+                    "Weights": model.weight_description,
+                    "SampleStart": start,
+                    "SampleEnd": end,
+                    "ForecastStart": forecast_start,
+                    "ForecastEnd": forecast_end,
+                    "Method": "Historical",
+                    "NDays": horizon,
+                    **{f"VaR_{round(level * 100)}": model.historical_var(horizon, level)
+                       for level in CONFIDENCE_LEVELS},
+                })
+    return pd.DataFrame.from_records(rows)

@@ -1,9 +1,10 @@
 """Plotly charts. Every function returns a ``plotly.graph_objects.Figure``.
 
-Figures are returned, not shown, so they chain::
-
-    bt.backtest_plot().update_layout(height=700).write_html("backtest.html")
-    bt.backtest_plot().show()
+Examples
+--------
+>>> fig = bt.backtest_plot()
+>>> fig.update_layout(height=700)
+>>> fig.write_html("backtest.html")
 """
 
 from __future__ import annotations
@@ -52,8 +53,10 @@ DEFAULT_HEIGHT = 550
 def _series_color(i: int) -> str:
     """Colour for the ``i``-th series.
 
-    Raises:
-        ValueError: if there are more series than palette colours.
+    Raises
+    ------
+    ValueError
+        if there are more series than palette colours.
     """
     if i >= len(SERIES_COLORS):
         raise ValueError(
@@ -72,15 +75,24 @@ def _style(
 ) -> go.Figure:
     """Apply the shared layout: title, axes, grid, legend and hover mode.
 
-    Args:
-        fig: figure to style.
-        title: chart title (long titles are split over two lines).
-        y_title: y-axis title.
-        y_format: y-axis tick format, e.g. ``".2%"``.
-        x_range: ``(start, end)`` for the x-axis; ``None`` values leave that end open.
-        hovermode: Plotly hover mode.
+    Parameters
+    ----------
+    fig : plotly.graph_objects.Figure
+        figure to style.
+    title : str
+        chart title (long titles are split over two lines).
+    y_title : str
+        y-axis title.
+    y_format : str | None
+        y-axis tick format, e.g. ``".2%"``.
+    x_range : tuple[Any, Any] | None
+        ``(start, end)`` for the x-axis; ``None`` values leave that end open.
+    hovermode : str
+        Plotly hover mode.
 
-    Returns:
+    Returns
+    -------
+    plotly.graph_objects.Figure
         The same figure.
     """
     fig.update_layout(
@@ -114,7 +126,7 @@ def _wrap_title(title: str, width: int = 90) -> str:
     return f"{tail}<br><sup>{head}</sup>"
 
 
-def _line(x, y, name: str, color: str, **kwargs: Any) -> go.Scatter:
+def _line(x: pd.Index, y: pd.Series | np.ndarray, name: str, color: str, **kwargs: Any) -> go.Scatter:
     """A 2px line trace."""
     return go.Scatter(x=x, y=y, name=name, mode="lines",
                       line={"color": color, "width": LINE_WIDTH}, **kwargs)
@@ -227,14 +239,20 @@ def rolling_volatility_plot(
 ) -> go.Figure:
     """Rolling annualised realised volatility, with optional period averages.
 
-    Args:
-        window: rolling window in days.
-        periods_per_year: annualisation factor.
-        averages: ``{label: (start, end)}``; each draws the mean volatility over that
-            slice as a flat line, e.g. ``{"2024 - Avg": ("2024-01-01", None),
-            "Pre2022 Avg": (None, "2021-12-31")}``.
-        start_date, end_date: visible x-axis range.
-        title: chart title (defaults to the index description).
+    Parameters
+    ----------
+    window : int
+        rolling window in days.
+    periods_per_year : int
+        annualisation factor.
+    averages : Mapping[str, tuple[str | None, str | None]] | None
+        ``{label: (start, end)}``; each draws the mean volatility over that
+        slice as a flat line, e.g. ``{"2024 - Avg": ("2024-01-01", None),
+        "Pre2022 Avg": (None, "2021-12-31")}``.
+    start_date, end_date : str | None
+        visible x-axis range.
+    title : str | None
+        chart title (defaults to the index description).
     """
     vol = vd.rolling_volatility(window=window, periods_per_year=periods_per_year)
     fig = go.Figure()
@@ -315,17 +333,26 @@ def observation_heatmap(
 ) -> go.Figure:
     """Heatmap of price observations by index and period, to spot incomplete pricing.
 
-    Args:
-        data: pricing data.
-        freq: period frequency (``"ME"`` month, ``"QE"`` quarter, ``"YE"`` year).
-        tickers: tickers to show; ``None`` for all.
-        start, end: date window (``YYYY-MM-DD``).
-        normalize: colour by coverage (observations / vendor dates in the period) rather
-            than raw counts. Full coverage is light; gaps are dark. Blank cells are periods
-            before an index's first price.
-        title: chart title.
+    Parameters
+    ----------
+    data : PricingData
+        pricing data.
+    freq : str
+        period frequency (``"ME"`` month, ``"QE"`` quarter, ``"YE"`` year).
+    tickers : str | list[str] | None
+        tickers to show; ``None`` for all.
+    start, end : str | None
+        date window (``YYYY-MM-DD``).
+    normalize : bool
+        colour by coverage (observations / vendor dates in the period) rather
+        than raw counts. Full coverage is light; gaps are dark. Blank cells are periods
+        before an index's first price.
+    title : str | None
+        chart title.
 
-    Returns:
+    Returns
+    -------
+    plotly.graph_objects.Figure
         A Plotly heatmap figure (one row per ticker).
     """
     values = data.observation_counts(freq=freq, tickers=tickers, start=start, end=end,

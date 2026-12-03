@@ -19,13 +19,14 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any, TypeVar, Union
 
 import numpy as np
 import pandas as pd
 
 from volatility_factor._utils import clear_cached_properties
-from volatility_factor.config import Config, get_config
+from volatility_factor._var_inputs import VaRFile, var_for_factor
+from volatility_factor.config import ConfigLike, get_config
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
@@ -37,8 +38,8 @@ if TYPE_CHECKING:
 DATA_ENV_VAR = "VOLFACTOR_DATA"
 PRICE_COLUMNS = ("Date", "Ticker", "Source", "Description", "Price")
 
-DataLike = Union["PricingData", str, os.PathLike, pd.DataFrame]  # noqa: UP007 (forward ref)
-ConfigLike = Config | str | os.PathLike | dict
+DataLike = Union["PricingData", str, os.PathLike[str], pd.DataFrame]  # noqa: UP007 (forward ref)
+_VarDataT = TypeVar("_VarDataT", bound="VarData")
 
 
 class PricingData:
@@ -48,17 +49,22 @@ class PricingData:
     Rows are sorted by ``Ticker, Date``.
     """
 
-    def __init__(self, frame: pd.DataFrame, *, source: str | None = None):
+    def __init__(self, frame: pd.DataFrame, *, source: str | None = None) -> None:
         """Wrap an already-normalised price DataFrame.
 
         Use the ``from_*`` constructors for files and raw frames.
 
-        Args:
-            frame: rows with ``Date, Ticker, Source, Description, Price``.
-            source: where the data came from (shown in messages).
+        Parameters
+        ----------
+        frame : pandas.DataFrame
+            rows with ``Date, Ticker, Source, Description, Price``.
+        source : str | None
+            where the data came from (shown in messages).
 
-        Raises:
-            ValueError: if a required column is missing.
+        Raises
+        ------
+        ValueError
+            if a required column is missing.
         """
         missing = [c for c in PRICE_COLUMNS if c not in frame.columns]
         if missing:
@@ -140,10 +146,14 @@ class PricingData:
     def date_range(self, ticker: str | None = None) -> tuple[pd.Timestamp, pd.Timestamp]:
         """First and last date, for one ticker or for the whole data set.
 
-        Args:
-            ticker: ticker to restrict to; ``None`` for all rows.
+        Parameters
+        ----------
+        ticker : str | None
+            ticker to restrict to; ``None`` for all rows.
 
-        Returns:
+        Returns
+        -------
+        tuple[pandas.Timestamp, pandas.Timestamp]
             ``(first_date, last_date)``.
         """
         df = self._frame if ticker is None else self._frame[self._frame["Ticker"] == ticker]
@@ -172,10 +182,13 @@ class PricingData:
     ) -> pd.DataFrame:
         """Rows between ``start`` and ``end`` (inclusive; ``None`` means open-ended).
 
-        Args:
-            start, end: date bounds (``YYYY-MM-DD``).
-            priced_only: keep only dated observations with finite, positive prices.
-                Otherwise, undated rows are kept for reporting.
+        Parameters
+        ----------
+        start, end : str | None
+            date bounds (``YYYY-MM-DD``).
+        priced_only : bool
+            keep only dated observations with finite, positive prices.
+            Otherwise, undated rows are kept for reporting.
         """
         df = self._frame
         if priced_only:
@@ -235,17 +248,25 @@ class PricingData:
         least ``min_vendor_share`` of that vendor's live indices are priced, so vendor
         holidays and sporadic dates (e.g. weekend month-end marks) are not counted as missing.
 
-        Args:
-            tickers: tickers to report on; ``None`` for every ticker in the data.
-            start, end: restrict the check to this date window (``YYYY-MM-DD``).
-            max_gap_days: calendar days between consecutive observations above which a gap
-                is flagged.
-            stale_days: number of consecutive observations with an unchanged price at or
-                above which the run is flagged as stale.
-            min_vendor_share: share of a vendor's live indices that must be priced on a
-                date for it to count as an expected date.
+        Parameters
+        ----------
+        tickers : str | Sequence[str] | None
+            tickers to report on; ``None`` for every ticker in the data.
+        start, end : str | None
+            restrict the check to this date window (``YYYY-MM-DD``).
+        max_gap_days : int
+            calendar days between consecutive observations above which a gap
+            is flagged.
+        stale_days : int
+            number of consecutive observations with an unchanged price at or
+            above which the run is flagged as stale.
+        min_vendor_share : float
+            share of a vendor's live indices that must be priced on a
+            date for it to count as an expected date.
 
-        Returns:
+        Returns
+        -------
+        pandas.DataFrame
             One row per ticker with ``Ticker, Description, Source, FirstDate, LastDate,
             Observations, ExpectedObservations, MissingObservations, CoveragePct,
             LargestGapDays, LargestGapStart, LargestGapEnd, GapsOverThreshold,
@@ -259,9 +280,9 @@ class PricingData:
             ending before the vendor's last pricing date. ``LargestGapDays``, ``WeekendObservations`` and
             ``StartsLate`` (usually the index's inception) are informational.
 
-        Example::
-
-            vf.get_data().coverage_report(start="2016-01-01").query("Status == 'Review'")
+        Examples
+        --------
+        >>> vf.get_data().coverage_report(start="2016-01-01").query("Status == 'Review'")
         """
         window = self._window(start, end)
         calendars = self._vendor_calendars(window[_valid_observations(window)], min_vendor_share)
@@ -281,13 +302,20 @@ class PricingData:
     ) -> pd.DataFrame:
         """Every gap between consecutive observations of one index longer than ``min_days``.
 
-        Args:
-            ticker: the index to inspect.
-            min_days: minimum gap, in calendar days, to report.
-            start, end: restrict to this date window (``YYYY-MM-DD``).
-            min_vendor_share: see :meth:`coverage_report`.
+        Parameters
+        ----------
+        ticker : str
+            the index to inspect.
+        min_days : int
+            minimum gap, in calendar days, to report.
+        start, end : str | None
+            restrict to this date window (``YYYY-MM-DD``).
+        min_vendor_share : float
+            see :meth:`coverage_report`.
 
-        Returns:
+        Returns
+        -------
+        pandas.DataFrame
             One row per gap: ``LastPriceDate`` (before the gap), ``NextPriceDate``,
             ``CalendarDays`` and ``MissingVendorDates`` (dates the vendor priced other indices
             but not this one).
@@ -320,16 +348,23 @@ class PricingData:
     ) -> pd.DataFrame:
         """Priced observations per index per period (rows = period end, columns = tickers).
 
-        Args:
-            freq: pandas period frequency, e.g. ``"ME"`` (month), ``"QE"`` (quarter) or
-                ``"YE"`` (year).
-            tickers: tickers to include; ``None`` for all.
-            start, end: restrict to this date window (``YYYY-MM-DD``).
-            normalize: return coverage (observations / vendor dates in the period) instead
-                of counts. Periods without a vendor calendar and periods before an
-                index's first observation are ``NaN``.
+        Parameters
+        ----------
+        freq : str
+            pandas period frequency, e.g. ``"ME"`` (month), ``"QE"`` (quarter) or
+            ``"YE"`` (year).
+        tickers : str | Sequence[str] | None
+            tickers to include; ``None`` for all.
+        start, end : str | None
+            restrict to this date window (``YYYY-MM-DD``).
+        normalize : bool
+            return coverage (observations / vendor dates in the period) instead
+            of counts. Periods without a vendor calendar and periods before an
+            index's first observation are ``NaN``.
 
-        Returns:
+        Returns
+        -------
+        pandas.DataFrame
             DataFrame of counts (or coverage fractions).
         """
         tickers = self._resolve_tickers(tickers)
@@ -589,21 +624,25 @@ def use_data(data: DataLike) -> Iterator[PricingData]:
 class VarData:
     """Historical prices and returns for one index or a weighted portfolio of indices.
 
-    Args:
-        tickers: a ticker string, or a list/tuple of tickers.
-        weights: portfolio weights (must sum to one). ``None`` means equal weights. Ignored
-            for a single ticker, whose weight is always 1.
-        data: pricing data to use (see module docstring). Resolved once, at construction.
-        config: config used to look up ``volatility_factor_id`` and default data.
-        volatility_factor_id: the factor id, if known. Otherwise it is looked up from
-            ``tickers`` in the config.
+    Parameters
+    ----------
+    tickers : str | Sequence[str]
+        a ticker string, or a list/tuple of tickers.
+    weights : Sequence[float] | float | None
+        portfolio weights (must sum to one). ``None`` means equal weights. Ignored
+        for a single ticker, whose weight is always 1.
+    data : DataLike | None
+        pricing data to use (see module docstring). Resolved once, at construction.
+    config : ConfigLike | None
+        config used to look up ``volatility_factor_id`` and default data.
+    volatility_factor_id : str | None
+        the factor id, if known. Otherwise it is looked up from
+        ``tickers`` in the config.
 
-    Build from a configured factor with :meth:`from_id`, then chain into a model::
-
-        var = (VarData.from_id("agy_cmo")
-                 .garch("2016-01-01", "2024-12-31")
-                 .simulate(horizon1=63, horizon2=261, ndays=10, nsims=10_000,
-                           shock_type="custom_normal", start_vals=("2024-01-01", 0.5)))
+    Examples
+    --------
+    >>> portfolio = VarData.from_id("agy_cmo")
+    >>> model = portfolio.garch("2016-01-01", "2024-12-31")
     """
 
     def __init__(
@@ -614,7 +653,7 @@ class VarData:
         data: DataLike | None = None,
         config: ConfigLike | None = None,
         volatility_factor_id: str | None = None,
-    ):
+    ) -> None:
         """Resolve the pricing data and set tickers and weights; see the class docstring."""
         self._config_arg = config
         self._volatility_factor_id = volatility_factor_id
@@ -624,13 +663,13 @@ class VarData:
 
     @classmethod
     def from_id(
-        cls,
+        cls: type[_VarDataT],
         volatility_factor_id: str,
         *,
         data: DataLike | None = None,
         config: ConfigLike | None = None,
         **kwargs: Any,
-    ):
+    ) -> _VarDataT:
         """Build from a ``var_settings`` entry (tickers and weights come from the config).
 
         Extra keyword arguments go to the class constructor, e.g.
@@ -647,6 +686,37 @@ class VarData:
             **kwargs,
         )
 
+    @classmethod
+    def from_description(
+        cls: type[_VarDataT],
+        description: str,
+        *,
+        data: DataLike | None = None,
+        config: ConfigLike | None = None,
+        **kwargs: Any,
+    ) -> _VarDataT:
+        """Build a model from the description of a configured factor.
+
+        Parameters
+        ----------
+        description : str
+            Description from a ``var_settings`` entry.
+        data : DataLike, optional
+            Pricing data to use.
+        config : ConfigLike, optional
+            Factor configuration. Defaults to the active configuration.
+        **kwargs
+            Additional model constructor arguments.
+
+        Returns
+        -------
+        VarData
+            An instance of the requested model class.
+        """
+        cfg = get_config(config)
+        factor = cfg.factor_by_description(description)
+        return cls.from_id(factor.volatility_factor_id, data=data, config=cfg, **kwargs)
+
     # ------------------------------------------------------------ tickers/weights
     @property
     def tickers(self) -> list[str]:
@@ -659,8 +729,10 @@ class VarData:
 
         Weights must be set again afterwards.
 
-        Raises:
-            ValueError: for any other type.
+        Raises
+        ------
+        ValueError
+            for any other type.
         """
         if isinstance(value, tuple):
             tickers = list(value)
@@ -687,8 +759,10 @@ class VarData:
 
         A single index always gets weight 1; ``None`` means equal weights.
 
-        Raises:
-            ValueError: if the count doesn't match the tickers or the weights don't sum to one.
+        Raises
+        ------
+        ValueError
+            if the count doesn't match the tickers or the weights don't sum to one.
         """
         n = len(self.tickers)
         if n == 1:
@@ -704,7 +778,7 @@ class VarData:
         self._weights = weights
         clear_cached_properties(self)
 
-    # ------------------------------------------------------------------ chaining
+    # --------------------------------------------------------------------- models
     def _model_kwargs(self) -> dict[str, Any]:
         """Keyword arguments that carry this instance's data and config to a new model."""
         return {
@@ -712,13 +786,6 @@ class VarData:
             "config": self._config_arg,
             "volatility_factor_id": self._volatility_factor_id,
         }
-
-    def _share_cache_with(self, other: VarData) -> VarData:
-        """Copy already-computed price/return matrices to ``other`` (same portfolio)."""
-        for name, attr in vars(VarData).items():
-            if isinstance(attr, cached_property) and name in self.__dict__:
-                other.__dict__[name] = self.__dict__[name]
-        return other
 
     def garch(
         self,
@@ -730,17 +797,15 @@ class VarData:
         """A :class:`~volatility_factor.garch.GarchSim` for this portfolio."""
         from volatility_factor.garch import GarchSim
 
-        model = GarchSim(self.tickers, self.weights.tolist(), sample_start, sample_end,
-                         mean_model=mean_model, vol_model=vol_model, **self._model_kwargs())
-        return self._share_cache_with(model)
+        return GarchSim(self.tickers, self.weights.tolist(), sample_start, sample_end,
+                        mean_model=mean_model, vol_model=vol_model, **self._model_kwargs())
 
     def nonparametric(self, sample_start: str, sample_end: str) -> NonParametricVar:
         """A :class:`~volatility_factor.nonparametric.NonParametricVar` for this portfolio."""
         from volatility_factor.nonparametric import NonParametricVar
 
-        model = NonParametricVar(self.tickers, self.weights.tolist(), sample_start, sample_end,
-                                 **self._model_kwargs())
-        return self._share_cache_with(model)
+        return NonParametricVar(self.tickers, self.weights.tolist(), sample_start, sample_end,
+                                **self._model_kwargs())
 
     def backtest(
         self,
@@ -750,15 +815,29 @@ class VarData:
         end_date: str | None = None,
         var_is_log: bool = True,
         forward_shift: bool = False,
+        *,
+        var_file: VaRFile | None = None,
     ) -> VarBacktest:
-        """A :class:`~volatility_factor.backtesting.VarBacktest` for this portfolio."""
+        """Build a backtest for this portfolio, optionally using a VaR CSV.
+
+        Parameters
+        ----------
+        var_file : str or path-like, optional
+            Read the portfolio's ID and liquidation horizon from the CSV. Supply
+            either a CSV or a numeric VaR. The CSV threshold is arithmetic percent.
+        """
         from volatility_factor.backtesting import VarBacktest
 
-        model = VarBacktest(self.tickers, n_liquidation, weights=self.weights.tolist(),
-                            start_date=start_date, end_date=end_date, var=var,
-                            var_is_log=var_is_log, forward_shift=forward_shift,
-                            **self._model_kwargs())
-        return self._share_cache_with(model)
+        if var_file is not None:
+            if var is not None:
+                raise ValueError("Supply either var or var_file")
+            var = var_for_factor(var_file, self.volatility_factor_id, n_liquidation)
+            var_is_log = False
+
+        return VarBacktest(self.tickers, n_liquidation, weights=self.weights.tolist(),
+                           start_date=start_date, end_date=end_date, var=var,
+                           var_is_log=var_is_log, forward_shift=forward_shift,
+                           **self._model_kwargs())
 
     # --------------------------------------------------------- price matrices
     @cached_property
@@ -829,9 +908,18 @@ class VarData:
 
     @cached_property
     def description(self) -> str:
-        """Readable ``"Description (TICKER); ..."`` in ticker order (used in chart titles)."""
-        df = self.data.rows(self.tickers).groupby("Ticker")["Description"].first()
-        return "; ".join(f"{df.loc[t]} ({t})" for t in self.tickers)
+        """Chart label from the configured factor description or the vendor descriptions."""
+        try:
+            cfg = get_config(self._config_arg)
+        except FileNotFoundError:
+            cfg = None
+        if cfg is not None:
+            factor_id = self._volatility_factor_id or cfg.find_factor_id(self.tickers)
+            factor = cfg.factors.get(factor_id) if factor_id else None
+            if factor is not None and factor.description:
+                return f"{factor.description} ({self.ticker_description})"
+        vendor = self.data.rows(self.tickers).groupby("Ticker")["Description"].first()
+        return "; ".join(f"{vendor.loc[ticker]} ({ticker})" for ticker in self.tickers)
 
     @cached_property
     def ticker_description(self) -> str:
@@ -873,11 +961,16 @@ class VarData:
         constituent histories when this constituent lacks a valid price and another has one.
         A portfolio without two consecutive dates of aligned prices is flagged for review.
 
-        Args:
-            start, end: restrict the check to this date window (``YYYY-MM-DD``).
-            max_gap_days, stale_days: see :meth:`PricingData.coverage_report`.
+        Parameters
+        ----------
+        start, end : str | None
+            restrict the check to this date window (``YYYY-MM-DD``).
+        max_gap_days, stale_days : int
+            see :meth:`PricingData.coverage_report`.
 
-        Returns:
+        Returns
+        -------
+        pandas.DataFrame
             One row per constituent.
         """
         report = self.data.coverage_report(

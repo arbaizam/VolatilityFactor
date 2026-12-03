@@ -30,6 +30,14 @@ def validate_date(value: Any, name: str, *, optional: bool = False) -> str | Non
     raise ValueError(f"{name} must be {suffix}a date string formatted as YYYY-MM-DD; got {value!r}")
 
 
+def date_window(window: tuple[str, str]) -> tuple[str, str]:
+    """Normalize an explicit, inclusive date range."""
+    start, end = (pd.Timestamp(date) for date in window)
+    if pd.isna(start) or pd.isna(end) or start > end:
+        raise ValueError("The date window requires a start on or before its end")
+    return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
+
+
 def clear_cached_properties(obj: object) -> None:
     """Drop every ``functools.cached_property`` value cached on ``obj``."""
     for klass in type(obj).__mro__:

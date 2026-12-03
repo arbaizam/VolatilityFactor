@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     import plotly.graph_objects as go
 
 CONFIDENCE_LEVELS = (0.50, 0.75, 0.95, 0.99)
+VaRMethod = Literal["garch", "historical"]
 VAR_COLUMNS = ["VaR_50", "VaR_75", "VaR_95", "VaR_99"]
 LOG_VAR_COLUMNS = ["LogVaR_50", "LogVaR_75", "LogVaR_95", "LogVaR_99"]
 DATE_COLUMNS = [
@@ -23,22 +24,31 @@ DATE_COLUMNS = [
     "BootstrapStart",
     "BootstrapEnd",
     "StartingValueDate",
+    "StartingValueEnd",
+    "StartingValueSelectedDate",
 ]
 
 
 @dataclass(frozen=True)
-class VaRResult(Mapping):
+class VaRResult(Mapping[str, Any]):
     """Output of :meth:`GarchSim.simulate`.
 
     Behaves like a read-only dict of the results (``result["VaR_99"]``, ``dict(result)``)
     and also keeps the simulation arrays.
 
-    Attributes:
-        record: the result dict (settings first, then the VaR columns).
-        sim_paths: ``(nsims, horizon)`` simulated one-day log returns (portfolio level).
-        nday_returns: rolling ``ndays`` sums of the forecast part of each path
-            (rows = rolling windows, columns = simulations).
-        var_by_path: VaR quantile of each path, in log-percent.
+    Attributes
+    ----------
+    record : dict[str, Any]
+        Simulation settings, VaR and audit fields. ``StartingValues`` is JSON
+        keyed by ticker, with the residual and volatility on the fitted return
+        scale and the scale used for each ticker.
+    sim_paths : numpy.ndarray
+        ``(nsims, horizon)`` simulated one-day log returns (portfolio level).
+    nday_returns : pandas.DataFrame
+        rolling ``ndays`` sums of the forecast part of each path
+        (rows = rolling windows, columns = simulations).
+    var_by_path : pandas.Series
+        VaR quantile of each path, in log-percent.
     """
 
     record: dict[str, Any]
@@ -67,12 +77,6 @@ class VaRResult(Mapping):
     def to_frame(self) -> pd.DataFrame:
         """One-row DataFrame of :meth:`to_dict`."""
         return pd.DataFrame([self.record])
-
-    def with_metadata(self, **fields: Any) -> VaRResult:
-        """Return a copy with ``fields`` merged into the record (``dict.update`` order)."""
-        record = dict(self.record)
-        record.update(fields)
-        return replace(self, record=record)
 
     def var(self, level: float = 0.99) -> float:
         """Arithmetic VaR (percent) at ``level`` (one of 0.50, 0.75, 0.95, 0.99)."""
@@ -107,7 +111,7 @@ def to_long(results: pd.DataFrame | list[Mapping[str, Any]]) -> pd.DataFrame:
     excluded = [*LOG_VAR_COLUMNS[:-1], *VAR_COLUMNS]
     id_cols = [c for c in df.columns if c not in excluded]
     date_cols = [c for c in DATE_COLUMNS if c in df.columns]
-    df[date_cols] = df[date_cols].apply(pd.to_datetime)
+    df[date_cols] = df[date_cols].replace("None", None).apply(pd.to_datetime)
     df = df.melt(id_vars=id_cols, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
     df["VaRQ"] = df["VaRQ"].str[-2:] + "Q"
     return df

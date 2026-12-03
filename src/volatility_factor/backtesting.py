@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -14,16 +14,19 @@ import pandas as pd
 import scipy.stats
 from scipy.special import xlog1py, xlogy
 
-from volatility_factor._utils import validate_date
-from volatility_factor.config import get_config
-from volatility_factor.data import VarData, get_data
-from volatility_factor.results import LOG_VAR_COLUMNS, VAR_COLUMNS
+from volatility_factor._utils import date_window, validate_date
+from volatility_factor._var_inputs import VaRFile, factor_thresholds
+from volatility_factor.config import ConfigLike, get_config
+from volatility_factor.data import DataLike, VarData, get_data
+from volatility_factor.results import LOG_VAR_COLUMNS, VAR_COLUMNS, VaRMethod
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
 
 
-def _binomial_log_likelihood(exceptions, observations, rate):
+def _binomial_log_likelihood(
+    exceptions: int | np.ndarray, observations: int | np.ndarray, rate: float | np.ndarray
+) -> np.float64 | np.ndarray:
     """Log likelihood for binary outcomes at the given exception rate."""
     return xlogy(exceptions, rate) + xlog1py(observations - exceptions, -rate)
 
@@ -33,12 +36,18 @@ def log_likelihood_test(
 ) -> dict[str, Any]:
     """Kupiec unconditional coverage and Christoffersen independence and coverage tests.
 
-    Args:
-        break_ser: 1 for an exception (break), 0 otherwise, in observation order.
-        converge_rate: expected exception rate under the null.
-        alpha: confidence level for the chi-squared critical values.
+    Parameters
+    ----------
+    break_ser : Sequence[int] | pandas.Series
+        1 for an exception (break), 0 otherwise, in observation order.
+    converge_rate : float
+        expected exception rate under the null.
+    alpha : float
+        confidence level for the chi-squared critical values.
 
-    Returns:
+    Returns
+    -------
+    dict[str, Any]
         Observation and exception counts, likelihood-ratio statistics, critical values and
         the independence decision. Unavailable statistics are NaN. An independence
         rejection is reported as ``"RejectNull"``, otherwise the decision is ``None``.
@@ -90,15 +99,15 @@ def log_likelihood_test(
     }
 
 
-def _setting(name: str, validator=None) -> property:
+def _setting(name: str, validator: Callable[[Any, str], Any] | None = None) -> property:
     """A property that validates its value and clears cached backtest results."""
     private = f"_{name}"
 
-    def getter(self):
+    def getter(self: VarBacktest) -> Any:
         """Return the stored setting."""
         return getattr(self, private)
 
-    def setter(self, value):
+    def setter(self: VarBacktest, value: Any) -> None:
         """Validate and store the setting, then clear cached backtest results."""
         if validator is not None:
             value = validator(value, name)
@@ -108,14 +117,19 @@ def _setting(name: str, validator=None) -> property:
     return property(getter, setter)
 
 
-def _optional_date(value, name):
+def _optional_date(value: Any, name: str) -> str | None:
     """Validate an optional ``YYYY-MM-DD`` date setting.
 
-    Args:
-        value: the date, or ``None``.
-        name: setting name used in the error message.
+    Parameters
+    ----------
+    value : Any
+        the date, or ``None``.
+    name : str
+        setting name used in the error message.
 
-    Returns:
+    Returns
+    -------
+    str | None
         The date string, or ``None``.
     """
     return validate_date(value, name, optional=True)
@@ -124,23 +138,32 @@ def _optional_date(value, name):
 class VarBacktest(VarData):
     """Backtest a VaR level against realised n-day price changes.
 
-    Args:
-        tickers: index ticker(s).
-        n_liquidation: days in the liquidation period.
-        weights: portfolio weights (``None`` for equal weights).
-        start_date, end_date: backtest window (``YYYY-MM-DD``); ``None`` means open-ended.
-        var: VaR to test, in percent (2.0 means 2%).
-        var_is_log: ``True`` if ``var`` is a log return; it is converted to arithmetic.
-        forward_shift: ``False`` dates each n-day change at its end; ``True`` dates it at
-            its start. With ``n_liquidation=1`` and prices 100 on 1-Jan and 105 on 2-Jan,
-            the 5% change is dated 2-Jan when ``False`` and 1-Jan when ``True``.
-        data, config, volatility_factor_id: see :class:`~volatility_factor.data.VarData`.
+    Parameters
+    ----------
+    tickers : str | Sequence[str]
+        index ticker(s).
+    n_liquidation : int | None
+        days in the liquidation period.
+    weights : Sequence[float] | float | None
+        portfolio weights (``None`` for equal weights).
+    start_date, end_date : str | None
+        backtest window (``YYYY-MM-DD``); ``None`` means open-ended.
+    var : float | None
+        VaR to test, in percent (2.0 means 2%).
+    var_is_log : bool
+        ``True`` if ``var`` is a log return; it is converted to arithmetic.
+    forward_shift : bool
+        ``False`` dates each n-day change at its end; ``True`` dates it at
+        its start. With ``n_liquidation=1`` and prices 100 on 1-Jan and 105 on 2-Jan,
+        the 5% change is dated 2-Jan when ``False`` and 1-Jan when ``True``.
+    **kwargs
+        Pricing data, config and factor ID passed to :class:`~volatility_factor.data.VarData`.
 
-    Example::
-
-        bt = VarData.from_id("agy_cmo").backtest(10, var=3.0, start_date="2020-01-01")
-        bt.independence_test()
-        bt.backtest_plot().show()
+    Examples
+    --------
+    >>> bt = VarData.from_id("agy_cmo").backtest(10, var=3.0, start_date="2020-01-01")
+    >>> bt.independence_test()
+    >>> bt.backtest_plot().show()
     """
 
     _BACKTEST_CACHE = (
@@ -170,7 +193,7 @@ class VarBacktest(VarData):
         var_is_log: bool = True,
         forward_shift: bool = False,
         **kwargs: Any,
-    ):
+    ) -> None:
         """Store the backtest settings; see the class docstring for arguments."""
         super().__init__(tickers, weights, **kwargs)
         self.start_date = start_date
@@ -185,26 +208,12 @@ class VarBacktest(VarData):
         for name in self._BACKTEST_CACHE:
             self.__dict__.pop(name, None)
 
-    # ------------------------------------------------------------------ chaining
-    def with_var(self, var: float, var_is_log: bool | None = None) -> VarBacktest:
-        """Set the VaR to test (and optionally whether it is a log return); returns ``self``."""
-        self.var = var
-        if var_is_log is not None:
-            self.var_is_log = var_is_log
-        return self
-
-    def with_window(self, start_date: str | None, end_date: str | None) -> VarBacktest:
-        """Set the backtest window; returns ``self``."""
-        self.start_date = start_date
-        self.end_date = end_date
-        return self
-
     # --------------------------------------------------------------- calculations
     @cached_property
     def var_pct(self) -> float:
         """VaR as a decimal arithmetic return (log VaR is converted first)."""
         if self.var is None:
-            raise ValueError("var is required (pass var=... or call with_var())")
+            raise ValueError("var is required (pass var=... or set the var property)")
         if not np.isfinite(self.var):
             raise ValueError("var must be finite")
         if self.var_is_log:
@@ -214,11 +223,16 @@ class VarBacktest(VarData):
     def _nday_change(self, frame: pd.DataFrame, log: bool) -> pd.Series:
         """N-day change of ``frame`` within the backtest window, weighted for a portfolio.
 
-        Args:
-            frame: prices (``log=False``) or log prices (``log=True``), one column per index.
-            log: compute log differences instead of percentage changes.
+        Parameters
+        ----------
+        frame : pandas.DataFrame
+            prices (``log=False``) or log prices (``log=True``), one column per index.
+        log : bool
+            compute log differences instead of percentage changes.
 
-        Returns:
+        Returns
+        -------
+        pandas.Series
             Series of n-day changes between ``start_date`` and ``end_date``.
         """
         df = frame.sort_index()
@@ -307,15 +321,18 @@ class VarBacktest(VarData):
 class BacktestRun:
     """Output of :func:`run_backtests`.
 
-    Attributes:
-        detail: one row per date per (result row, VaR quantile).
-        independence: one row per (result row, VaR quantile) with the test statistics.
+    Attributes
+    ----------
+    detail : pandas.DataFrame
+        one row per date per (result row, VaR quantile).
+    independence : pandas.DataFrame
+        one row per (result row, VaR quantile) with the test statistics.
     """
 
     detail: pd.DataFrame
     independence: pd.DataFrame
 
-    def save(self, output_file: str | os.PathLike | None = None, config: Any = None) -> BacktestRun:
+    def save(self, output_file: str | os.PathLike | None = None, config: ConfigLike | None = None) -> None:
         """Write ``backtesting_detail_<name>.parquet`` and ``independence_tests_<name>.xlsx``.
 
         ``output_file`` defaults to the config's ``loc_output / output_filename``.
@@ -329,7 +346,6 @@ class BacktestRun:
         self.independence.to_excel(
             output_file.parent / f"independence_tests_{output_file.name}.xlsx", index=False
         )
-        return self
 
 
 def _as_date_str(value: Any) -> str:
@@ -338,59 +354,108 @@ def _as_date_str(value: Any) -> str:
 
 
 def run_backtests(
-    results: pd.DataFrame | Sequence[Mapping[str, Any]],
+    results: pd.DataFrame | Sequence[Mapping[str, Any]] | None = None,
     *,
-    data: Any = None,
-    config: Any = None,
+    var_file: VaRFile | None = None,
+    forecast_window: tuple[str, str] | None = None,
+    var_level: float = 0.95,
+    method: VaRMethod = "garch",
+    data: DataLike | None = None,
+    config: ConfigLike | None = None,
     converge_rate: float | None = None,
     alpha: float = 0.99,
     pad_incomplete: bool = True,
 ) -> BacktestRun:
-    """Backtest every VaR in wide GARCH results over its forecast window.
+    """Backtest configured, saved or CSV-supplied VaRs over their forecast windows.
 
-    Each row of ``results`` (as produced by :func:`volatility_factor.pipeline.run_garch_var`
-    or read back from the saved workbook) is unpivoted to one row per ``VaR_50/75/95/99``
-    and backtested with ``var_is_log=False`` and ``forward_shift=True``.
+    Parameters
+    ----------
+    results : pandas.DataFrame or sequence of mappings, optional
+        Wide results with at least ``Volatility_Factor_ID, Tickers, Weights,
+        ForecastStart, ForecastEnd, Method, NDays`` and the ``VaR_*`` columns.
+        Omit both input arguments to calculate VaR from the config.
+    var_file : str or path-like, optional
+        CSV with ID, NDays and VaR in arithmetic percent. The config resolves the
+        factor weights and tickers. Each file row is backtested once.
+    forecast_window : tuple of str, optional
+        Inclusive forecast dates. Required when supplying a VaR CSV.
+    var_level : float
+        Confidence level assigned to CSV thresholds for the exception test.
+    method : {"garch", "historical"}
+        Calculation to use when running directly from the config.
+    data : DataLike | None
+        Pricing data for the backtest.
+    config : ConfigLike | None
+        Factor and data configuration.
+    converge_rate : float | None
+        override the expected exception rate for every VaR quantile.
+        By default, each quantile uses its own expected exception rate.
+    alpha : float
+        confidence level for the chi-squared critical values.
+    pad_incomplete : bool
+        when prices end inside a forecast window, extend the detail with
+        calendar dates through the window end (no prices or returns on those dates).
 
-    Args:
-        results: wide results with at least ``Volatility_Factor_ID, Tickers, Weights,
-            ForecastStart, ForecastEnd, Method, NDays`` and the ``VaR_*`` columns.
-        data, config: pricing data / config (see :class:`~volatility_factor.data.VarData`).
-        converge_rate: override the expected exception rate for every VaR quantile.
-            By default, each quantile uses its own expected exception rate.
-        alpha: confidence level for the chi-squared critical values.
-        pad_incomplete: when prices end inside a forecast window, extend the detail with
-            calendar dates through the window end (no prices or returns on those dates).
-
-    Returns:
+    Returns
+    -------
+    BacktestRun
         :class:`BacktestRun` with ``detail`` and ``independence`` frames.
     """
-    wide = pd.DataFrame.from_records(results) if not isinstance(results, pd.DataFrame) else results
-    if wide.empty:
-        return BacktestRun(detail=pd.DataFrame(), independence=pd.DataFrame())
-    data = get_data(data, config)
-    id_vars = [c for c in wide.columns if c not in VAR_COLUMNS and c not in LOG_VAR_COLUMNS]
-    long = pd.melt(wide, id_vars=id_vars, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
+    if var_file is None:
+        if results is None:
+            from volatility_factor.pipeline import run_garch_var, run_historical_var
 
-    portfolios: dict[tuple, VarData] = {}
+            if method == "garch":
+                results = run_garch_var(config, data, verbose=False).results
+            elif method == "historical":
+                results = run_historical_var(config, data)
+            else:
+                raise ValueError("method must be 'garch' or 'historical'")
+        wide = results if isinstance(results, pd.DataFrame) else pd.DataFrame.from_records(results)
+        if wide.empty:
+            return BacktestRun(detail=pd.DataFrame(), independence=pd.DataFrame())
+        id_vars = [c for c in wide.columns if c not in VAR_COLUMNS and c not in LOG_VAR_COLUMNS]
+        long = pd.melt(wide, id_vars=id_vars, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
+        long["VaRQ"] = long["VaRQ"].str.rsplit("_", n=1).str[-1].astype(int)
+    else:
+        if results is not None:
+            raise ValueError("Supply either results or var_file")
+        if not 0 < var_level < 1:
+            raise ValueError("var_level must be between 0 and 1")
+        if forecast_window is None:
+            raise ValueError("forecast_window is required when using a VaR CSV")
+        start, end = date_window(forecast_window)
+        config = get_config(config)
+        long = pd.DataFrame.from_records([
+            {
+                "Volatility_Factor_ID": factor.volatility_factor_id,
+                "Tickers": ";".join(factor.tickers),
+                "Weights": None if factor.weights is None else ";".join(map(str, factor.weights)),
+                "ForecastStart": start,
+                "ForecastEnd": end,
+                "Method": "CSV",
+                "NDays": ndays,
+                "VaRQ": 100 * var_level,
+                "VaR": value,
+            }
+            for factor, ndays, value in factor_thresholds(config, var_file)
+        ])
+    data = get_data(data, config)
+
     bt_frames = []
     ind_dicts = []
     for row in long.itertuples(index=False):
         tickers = str(row.Tickers).split(";")
-        weights = [float(w) for w in str(row.Weights).split(";")]
+        weights = None if row.Weights is None else [float(w) for w in str(row.Weights).split(";")]
         forecast_start = _as_date_str(row.ForecastStart)
         forecast_end = _as_date_str(row.ForecastEnd)
-        quantile = int(row.VaRQ.rsplit("_", 1)[1])
-        varq = f"{quantile}Q"
-        rate = (100 - quantile) / 100 if converge_rate is None else converge_rate
+        varq = f"{row.VaRQ:g}Q"
+        rate = (100 - row.VaRQ) / 100 if converge_rate is None else converge_rate
 
-        key = (tuple(tickers), tuple(weights), row.Volatility_Factor_ID)
-        if key not in portfolios:
-            portfolios[key] = VarData(tickers, weights, data=data, config=config,
-                                      volatility_factor_id=row.Volatility_Factor_ID)
-        bt = portfolios[key].backtest(
-            int(row.NDays), var=row.VaR, start_date=forecast_start, end_date=forecast_end,
-            var_is_log=False, forward_shift=True,
+        bt = VarBacktest(
+            tickers, int(row.NDays), weights=weights, var=row.VaR,
+            start_date=forecast_start, end_date=forecast_end, var_is_log=False, forward_shift=True,
+            data=data, config=config, volatility_factor_id=row.Volatility_Factor_ID,
         )
 
         df = pd.DataFrame(data=None, index=bt.price_matrix[forecast_start:forecast_end].index)

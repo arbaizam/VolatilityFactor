@@ -5,7 +5,9 @@ Every test runs with the fixture data and config as the active defaults.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -29,7 +31,7 @@ def config() -> Config:
 
 
 @pytest.fixture(autouse=True)
-def _defaults(pricing, config):
+def _defaults(pricing: PricingData, config: Config) -> Iterator[None]:
     """Every test runs against the fixture data/config unless it says otherwise."""
     set_config(config)
     set_data(pricing)
@@ -39,11 +41,11 @@ def _defaults(pricing, config):
 
 
 @pytest.fixture(scope="session")
-def golden():
+def golden() -> Callable[[str], Any]:
     """Loader for the gzipped golden outputs, cached per file."""
     cache: dict[str, object] = {}
 
-    def load(name: str):
+    def load(name: str) -> Any:
         """Load one golden file by name (e.g. ``"pipeline"``)."""
         if name not in cache:
             cache[name] = pd.read_pickle(GOLDEN / f"{name}.pkl.gz")

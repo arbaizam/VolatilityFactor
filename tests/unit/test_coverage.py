@@ -12,6 +12,9 @@ Uses a small synthetic data set with known problems:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -26,7 +29,12 @@ B_GAP = pd.bdate_range("2024-02-06", "2024-02-12")[1:-1]  # 2024-02-07 .. 2024-0
 W_HOLIDAY = pd.Timestamp("2024-01-15")
 
 
-def _rows(ticker: str, source: str | None, dates, prices=None) -> pd.DataFrame:
+def _rows(
+    ticker: str,
+    source: str | None,
+    dates: pd.DatetimeIndex,
+    prices: Sequence[float] | np.ndarray | None = None,
+) -> pd.DataFrame:
     """Price rows for one synthetic ticker (a gentle upward drift unless given)."""
     dates = pd.DatetimeIndex(dates)
     if prices is None:
@@ -54,12 +62,12 @@ def synthetic() -> PricingData:
 
 
 @pytest.fixture(scope="module")
-def report(synthetic) -> pd.DataFrame:
+def report(synthetic: PricingData) -> pd.DataFrame:
     """Coverage report for the synthetic data, indexed by ticker."""
     return synthetic.coverage_report().set_index("Ticker")
 
 
-def test_complete_index_is_ok(report):
+def test_complete_index_is_ok(report: pd.DataFrame) -> None:
     """A complete index passes, and its weekend print is informational only."""
     a = report.loc["A"]
     assert a.Status == "OK" and a.Issues == ""
@@ -68,7 +76,7 @@ def test_complete_index_is_ok(report):
     assert a.ExpectedObservations == len(DAYS)  # the weekend date is not a vendor date
 
 
-def test_missing_dates_and_gap(report):
+def test_missing_dates_and_gap(report: pd.DataFrame) -> None:
     """Missing vendor dates and a long gap during vendor pricing are flagged."""
     b = report.loc["B"]
     assert b.MissingObservations == len(B_MISSING) + len(B_GAP)
@@ -80,7 +88,7 @@ def test_missing_dates_and_gap(report):
     assert b.CoveragePct == pytest.approx((len(DAYS) - 5) / len(DAYS) * 100, abs=0.01)
 
 
-def test_stale_run_and_early_end(report):
+def test_stale_run_and_early_end(report: pd.DataFrame) -> None:
     """A run of unchanged prices and an early last date are flagged."""
     c = report.loc["C"]
     assert c.LongestStaleRun == 6
@@ -88,7 +96,7 @@ def test_stale_run_and_early_end(report):
     assert "6 consecutive unchanged prices" in c.Issues and "ends 2024-02-15" in c.Issues
 
 
-def test_bad_rows(report):
+def test_bad_rows(report: pd.DataFrame) -> None:
     """Duplicate dates, rows without a price and non-positive prices are counted."""
     d = report.loc["D"]
     assert (d.DuplicateDates, d.MissingPrices, d.NonPositivePrices) == (1, 1, 1)
@@ -96,13 +104,13 @@ def test_bad_rows(report):
     assert d.Status == "Review"
 
 
-def test_vendor_holiday_not_missing(report):
+def test_vendor_holiday_not_missing(report: pd.DataFrame) -> None:
     """A date no index of the vendor is priced on is not counted as missing."""
     e = report.loc["E"]
     assert e.MissingObservations == 0 and e.Status == "OK"
 
 
-def test_thresholds_and_window(synthetic):
+def test_thresholds_and_window(synthetic: PricingData) -> None:
     """Thresholds and the date window change what is flagged."""
     lenient = synthetic.coverage_report(["C"], stale_days=7).set_index("Ticker").loc["C"]
     assert "unchanged" not in lenient.Issues
@@ -112,7 +120,7 @@ def test_thresholds_and_window(synthetic):
         synthetic.coverage_report(["ZZZ"])
 
 
-def test_gaps(synthetic):
+def test_gaps(synthetic: PricingData) -> None:
     """gaps() lists each gap with the vendor dates it skips."""
     gaps = synthetic.gaps("B", min_days=3)
     assert list(gaps.columns) == ["LastPriceDate", "NextPriceDate", "CalendarDays",
@@ -122,7 +130,7 @@ def test_gaps(synthetic):
     assert synthetic.gaps("A", min_days=10).empty
 
 
-def test_observation_counts(synthetic):
+def test_observation_counts(synthetic: PricingData) -> None:
     """Monthly counts and coverage, with coverage capped at 100%."""
     counts = synthetic.observation_counts(tickers=["A", "B"])
     assert counts.loc["2024-01-31", "B"] == len(DAYS[DAYS.month == 1]) - 2
@@ -136,7 +144,7 @@ def test_observation_counts(synthetic):
     assert bool(report.StartsLate) and report.Status == "OK"
 
 
-def test_portfolio_report(synthetic):
+def test_portfolio_report(synthetic: PricingData) -> None:
     """VarData adds dates priced by other constituents only."""
     report = VarData(["A", "B"], data=synthetic).coverage_report().set_index("Ticker")
     # B's missing dates, plus A's weekend print (a date only A is priced on).
@@ -146,7 +154,7 @@ def test_portfolio_report(synthetic):
     assert "MissingVsPortfolio" not in VarData("A", data=synthetic).coverage_report()
 
 
-def test_portfolio_report_with_duplicate_dates(synthetic):
+def test_portfolio_report_with_duplicate_dates(synthetic: PricingData) -> None:
     """Duplicate dates are reported in the requested window."""
     portfolio = VarData(["A", "D"], data=synthetic)
     report = portfolio.coverage_report().set_index("Ticker")
@@ -158,7 +166,7 @@ def test_portfolio_report_with_duplicate_dates(synthetic):
 
 
 @pytest.mark.parametrize("first_b", ["2024-01-03", "2024-01-04"])
-def test_portfolio_report_without_returns(first_b):
+def test_portfolio_report_without_returns(first_b: bool) -> None:
     """A portfolio with at most one aligned date cannot produce a return."""
     a = _rows("A", "V", pd.date_range("2024-01-01", periods=3))
     b = _rows("B", "W", pd.date_range(first_b, periods=3))
@@ -168,7 +176,7 @@ def test_portfolio_report_without_returns(first_b):
     assert report["Issues"].str.contains("insufficient aligned prices").all()
 
 
-def test_invalid_observations(tmp_path):
+def test_invalid_observations(tmp_path: Path) -> None:
     """Undated observations and infinite prices are excluded from coverage and counts."""
     rows = _rows("A", "V", [pd.Timestamp("2024-01-02"), pd.NaT, *DAYS[2:4]], [100, 101, np.inf, 105])
     data = PricingData.from_frame(rows)
@@ -182,7 +190,7 @@ def test_invalid_observations(tmp_path):
     pd.testing.assert_frame_equal(PricingData.from_csv(path).coverage_report(), data.coverage_report())
 
 
-def test_missing_vendor_calendar():
+def test_missing_vendor_calendar() -> None:
     """A missing source is flagged and has no normalized observation counts."""
     data = PricingData.from_frame(_rows("A", None, DAYS))
     report = data.coverage_report().iloc[0]
@@ -190,7 +198,7 @@ def test_missing_vendor_calendar():
     assert data.observation_counts(normalize=True)["A"].isna().all()
 
 
-def test_heatmap(synthetic):
+def test_heatmap(synthetic: PricingData) -> None:
     """The heatmap has one row per ticker."""
     fig = synthetic.plot_observation_counts(tickers=["A", "B", "C"])
     assert isinstance(fig, go.Figure) and list(fig.data[0].y) == ["A", "B", "C"]

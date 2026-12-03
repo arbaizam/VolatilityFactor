@@ -15,14 +15,21 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
+from math import isfinite, sqrt
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from volatility_factor._utils import date_window
+
 CONFIG_ENV_VAR = "VOLFACTOR_CONFIG"
 DEFAULT_CONFIG_RELPATH = Path("configs") / "var_config_volfactor.yml"
+SHOCK_TYPES = ("normal", "custom_normal", "bootstrap", "custom_bootstrap")
+BOOTSTRAP_SHOCK_TYPES = ("bootstrap", "custom_bootstrap")
+DEFAULT_UPLIFT_DAYS = 5
+DEFAULT_UPLIFT_MULTIPLIER = sqrt(2.0)
 
 
 def _normalize_weights(value: Any) -> tuple[float, ...] | None:
@@ -30,6 +37,15 @@ def _normalize_weights(value: Any) -> tuple[float, ...] | None:
     if value is None or (isinstance(value, str) and value.strip().lower() == "none"):
         return None
     return tuple(value)
+
+
+def _optional_window(value: Any) -> tuple[str, str] | None:
+    """Read a YAML date pair, allowing an omitted window."""
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError("Date windows must contain [start, end]")
+    return date_window((str(value[0]), str(value[1])))
 
 
 @dataclass(frozen=True)
@@ -40,20 +56,28 @@ class FactorConfig:
     tickers: tuple[str, ...]
     ndays: tuple[int, ...]
     weights: tuple[float, ...] | None = None
+    description: str | None = None
 
     @classmethod
     def from_dict(cls, volatility_factor_id: str, values: Mapping[str, Any]) -> FactorConfig:
         """Build from one ``var_settings`` entry.
 
-        Args:
-            volatility_factor_id: the entry's key.
-            values: the entry (``tickers``, ``ndays`` and optional ``weights``).
+        Parameters
+        ----------
+        volatility_factor_id : str
+            the entry's key.
+        values : Mapping[str, Any]
+            The tickers, horizons, optional weights and optional description.
         """
+        description = values.get("description")
+        if description is not None and not isinstance(description, str):
+            raise ValueError(f"description for {volatility_factor_id!r} must be a string")
         return cls(
             volatility_factor_id=str(volatility_factor_id),
             tickers=tuple(values["tickers"]),
             ndays=tuple(int(n) for n in values["ndays"]),
             weights=_normalize_weights(values.get("weights")),
+            description=description.strip() if description else None,
         )
 
     @property
@@ -65,6 +89,67 @@ class FactorConfig:
     def weight_list(self) -> list[float] | None:
         """Weights as a list, or ``None`` for equal weights."""
         return None if self.weights is None else list(self.weights)
+
+
+@dataclass(frozen=True)
+class GarchShockSettings:
+    """Shock distribution, resampling window, uplift and seed for GARCH."""
+
+    shock_type: str = "custom_normal"
+    bootstrap_window: tuple[str, str] | None = None
+    bootstrap_window_days: int | None = None
+    bootstrap_volatility_quantile: float | None = None
+    bootstrap_search_window: tuple[str, str] | None = None
+    uplift_days: int = DEFAULT_UPLIFT_DAYS
+    uplift_multiplier: float = DEFAULT_UPLIFT_MULTIPLIER
+    random_seed: int = 1
+
+    def __post_init__(self) -> None:
+        """Validate settings before a scenario is run."""
+        if self.shock_type not in SHOCK_TYPES:
+            raise ValueError(f"shocks.type must be one of: {', '.join(SHOCK_TYPES)}")
+        uplift_days = self.uplift_days
+        if not isinstance(uplift_days, int) or isinstance(uplift_days, bool) or uplift_days < 0:
+            raise ValueError("shocks.uplift_days must be a nonnegative integer")
+        if not isfinite(self.uplift_multiplier) or self.uplift_multiplier <= 0:
+            raise ValueError("shocks.uplift_multiplier must be finite and positive")
+        seed = self.random_seed
+        if not isinstance(seed, int) or isinstance(seed, bool) or not 0 <= seed < 2**32:
+            raise ValueError("shocks.random_seed must be an integer from 0 through 4294967295")
+
+        days = self.bootstrap_window_days
+        quantile = self.bootstrap_volatility_quantile
+        ranked = any(v is not None for v in (days, quantile, self.bootstrap_search_window))
+        if self.shock_type not in BOOTSTRAP_SHOCK_TYPES:
+            if self.bootstrap_window is not None or ranked:
+                raise ValueError("A bootstrap window requires bootstrap or custom_bootstrap shocks")
+        elif self.bootstrap_window is not None:
+            if ranked:
+                raise ValueError("Supply a fixed bootstrap_window or a volatility-ranked bootstrap window")
+        else:
+            if days is None or quantile is None:
+                raise ValueError(
+                    "Bootstrap shocks need bootstrap_window or both window days and volatility quantile"
+                )
+            if not isinstance(days, int) or days < 2:
+                raise ValueError("shocks.bootstrap_window_days must be an integer of at least 2")
+            if not 0 <= quantile <= 1:
+                raise ValueError("shocks.bootstrap_volatility_quantile must be between 0 and 1")
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> GarchShockSettings:
+        """Parse the optional ``garch_settings.shocks`` mapping."""
+        quantile = values.get("bootstrap_volatility_quantile")
+        return cls(
+            shock_type=values.get("type", "custom_normal"),
+            bootstrap_window=_optional_window(values.get("bootstrap_window")),
+            bootstrap_window_days=values.get("bootstrap_window_days"),
+            bootstrap_volatility_quantile=None if quantile is None else float(quantile),
+            bootstrap_search_window=_optional_window(values.get("bootstrap_search_window")),
+            uplift_days=values.get("uplift_days", DEFAULT_UPLIFT_DAYS),
+            uplift_multiplier=float(values.get("uplift_multiplier", DEFAULT_UPLIFT_MULTIPLIER)),
+            random_seed=values.get("random_seed", 1),
+        )
 
 
 @dataclass(frozen=True)
@@ -80,13 +165,26 @@ class GarchSettings:
     forecast_months: int
     forecast_lag: int
     start_point_quantiles: tuple[float, ...] = (0.50,)
+    start_point_lookback_months: int = 12
+    start_point_window: tuple[str, str] | None = None
+    shocks: GarchShockSettings = GarchShockSettings()
+
+    def __post_init__(self) -> None:
+        """Validate the configured starting-value selection."""
+        if not self.start_point_quantiles or any(not 0 <= q <= 1 for q in self.start_point_quantiles):
+            raise ValueError("start_point_quantiles must contain at least one quantile between 0 and 1")
+        months = self.start_point_lookback_months
+        if not isinstance(months, int) or isinstance(months, bool) or months < 1:
+            raise ValueError("start_point_lookback_months must be a positive integer")
 
     @classmethod
     def from_dict(cls, values: Mapping[str, Any]) -> GarchSettings:
         """Build from the ``garch_settings`` section.
 
-        Args:
-            values: the section as a mapping.
+        Parameters
+        ----------
+        values : Mapping[str, Any]
+            the section as a mapping.
         """
         return cls(
             last_sample_date=str(values["last_sample_date"]),
@@ -97,7 +195,10 @@ class GarchSettings:
             sample_years=int(values["sample_years"]),
             forecast_months=int(values["forecast_months"]),
             forecast_lag=int(values["forecast_lag"]),
-            start_point_quantiles=tuple(values.get("start_point_quantiles", (0.50,))),
+            start_point_quantiles=tuple(map(float, values.get("start_point_quantiles", (0.50,)))),
+            start_point_lookback_months=values.get("start_point_lookback_months", 12),
+            start_point_window=_optional_window(values.get("start_point_window")),
+            shocks=GarchShockSettings.from_dict(values.get("shocks", {}) or {}),
         )
 
 
@@ -105,15 +206,14 @@ class GarchSettings:
 class Config:
     """Parsed configuration file.
 
-    Example::
-
-        cfg = Config.load("configs/var_config_volfactor.yml").with_garch(nsims=2_000)
-        cfg.factor("agy_cmo").tickers
+    Examples
+    --------
+    >>> cfg = Config.load("configs/var_config_volfactor.yml")
+    >>> cfg.factor("agy_cmo").tickers
     """
 
     raw: Mapping[str, Any]
     path: Path | None = None
-    _garch_overrides: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
     # ----------------------------------------------------------------- loading
     @classmethod
@@ -135,20 +235,6 @@ class Config:
         path = Path(base_dir).resolve() / "<dict>" if base_dir is not None else None
         return cls(raw=dict(raw), path=path)
 
-    # ----------------------------------------------------------------- chaining
-    def with_garch(self, **overrides: Any) -> Config:
-        """Return a copy with ``garch_settings`` values overridden (e.g. ``nsims=2000``)."""
-        return replace(self, _garch_overrides={**self._garch_overrides, **overrides})
-
-    def with_factors(self, *volatility_factor_ids: str) -> Config:
-        """Return a copy restricted to the given factors (in the given order)."""
-        settings = self.raw.get("var_settings", {})
-        missing = [vf for vf in volatility_factor_ids if vf not in settings]
-        if missing:
-            raise KeyError(f"Unknown volatility_factor_id(s): {missing}")
-        raw = {**self.raw, "var_settings": {vf: settings[vf] for vf in volatility_factor_ids}}
-        return replace(self, raw=raw)
-
     # ----------------------------------------------------------------- sections
     @property
     def base_dir(self) -> Path:
@@ -162,8 +248,8 @@ class Config:
 
     @property
     def garch(self) -> GarchSettings:
-        """The ``garch_settings`` section, with any ``with_garch`` overrides applied."""
-        return GarchSettings.from_dict({**self.raw.get("garch_settings", {}), **self._garch_overrides})
+        """The model and simulation settings from ``garch_settings``."""
+        return GarchSettings.from_dict(self.raw.get("garch_settings", {}))
 
     @property
     def factors(self) -> dict[str, FactorConfig]:
@@ -176,11 +262,15 @@ class Config:
     def factor(self, volatility_factor_id: str) -> FactorConfig:
         """One configured factor.
 
-        Args:
-            volatility_factor_id: key in ``var_settings``.
+        Parameters
+        ----------
+        volatility_factor_id : str
+            key in ``var_settings``.
 
-        Raises:
-            KeyError: if the id is not configured (the message lists the known ids).
+        Raises
+        ------
+        KeyError
+            if the id is not configured (the message lists the known ids).
         """
         try:
             return self.factors[volatility_factor_id]
@@ -198,13 +288,39 @@ class Config:
                 found = vf_id
         return found
 
+    def factor_by_description(self, description: str) -> FactorConfig:
+        """Find one factor by its configured description, ignoring case and outer spaces.
+
+        Raises
+        ------
+        KeyError
+            If no configured factor has the description.
+        ValueError
+            If more than one factor has the description.
+        """
+        query = description.strip().casefold()
+        matches = [
+            factor for factor in self.factors.values()
+            if factor.description and factor.description.casefold() == query
+        ]
+        if not matches:
+            raise KeyError(f"Unknown factor description: {description!r}")
+        if len(matches) > 1:
+            ids = ", ".join(factor.volatility_factor_id for factor in matches)
+            raise ValueError(f"Ambiguous factor description {description!r}. Matching IDs: {ids}")
+        return matches[0]
+
     def resolve_path(self, value: str | os.PathLike) -> Path:
         """Resolve a path from the config file.
 
-        Args:
-            value: absolute path, or a path relative to the config file's directory.
+        Parameters
+        ----------
+        value : str | path-like
+            absolute path, or a path relative to the config file's directory.
 
-        Returns:
+        Returns
+        -------
+        Path
             Absolute path.
         """
         path = Path(value)
@@ -243,6 +359,7 @@ class Config:
 # --------------------------------------------------------------------------- #
 # Active (default) configuration
 # --------------------------------------------------------------------------- #
+ConfigLike = Config | str | os.PathLike[str] | Mapping[str, Any]
 _active_config: Config | None = None
 
 
@@ -252,7 +369,9 @@ def _discover_config_path() -> Path | None:
     Checks ``$VOLFACTOR_CONFIG``, then ``configs/var_config_volfactor.yml`` in the working
     directory and each parent directory.
 
-    Returns:
+    Returns
+    -------
+    Path | None
         The path, or ``None`` if none is found.
     """
     env = os.environ.get(CONFIG_ENV_VAR)
@@ -266,7 +385,7 @@ def _discover_config_path() -> Path | None:
     return None
 
 
-def _coerce_config(config: Config | str | os.PathLike | Mapping[str, Any]) -> Config:
+def _coerce_config(config: ConfigLike) -> Config:
     """Turn a :class:`Config`, path or dict into a :class:`Config`."""
     if isinstance(config, Config):
         return config
@@ -275,7 +394,7 @@ def _coerce_config(config: Config | str | os.PathLike | Mapping[str, Any]) -> Co
     return Config.load(config)
 
 
-def get_config(config: Config | str | os.PathLike | Mapping[str, Any] | None = None) -> Config:
+def get_config(config: ConfigLike | None = None) -> Config:
     """Return ``config`` coerced to :class:`Config`, or the active default config."""
     global _active_config
     if config is not None:
@@ -285,7 +404,7 @@ def get_config(config: Config | str | os.PathLike | Mapping[str, Any] | None = N
     return _active_config
 
 
-def set_config(config: Config | str | os.PathLike | Mapping[str, Any] | None) -> Config | None:
+def set_config(config: ConfigLike | None) -> Config | None:
     """Set the active default config (``None`` resets to automatic discovery)."""
     global _active_config
     _active_config = None if config is None else _coerce_config(config)
@@ -293,7 +412,7 @@ def set_config(config: Config | str | os.PathLike | Mapping[str, Any] | None) ->
 
 
 @contextmanager
-def use_config(config: Config | str | os.PathLike | Mapping[str, Any]) -> Iterator[Config]:
+def use_config(config: ConfigLike) -> Iterator[Config]:
     """Temporarily make ``config`` the active default (handy in tests)."""
     global _active_config
     previous = _active_config

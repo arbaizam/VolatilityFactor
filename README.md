@@ -1,6 +1,6 @@
 # volatility-factor
 
-GARCH(1,1) simulation and circular block bootstrap VaR for volatility factors, with
+GARCH(1,1) simulation, Historical VaR, and circular block bootstrap VaR for volatility factors, with
 backtesting (Kupiec / Christoffersen) and quarterly performance monitoring. Charts use Plotly.
 
 ## Install
@@ -18,26 +18,96 @@ for the reference VaR results.
 ```python
 import volatility_factor as vf
 
-# A configured factor, by id or by tickers
-res = (
-    vf.VarData.from_id("agy_cmo")
-      .garch(sample_start="2016-01-01", sample_end="2024-12-31")
-      .simulate(horizon1=63, horizon2=261, ndays=10, nsims=10_000,
-                shock_type="custom_normal", start_vals=("2024-01-01", 0.5))
+# A configured factor, by ID
+model = vf.GarchSim.from_id("agy_cmo", sample_start="2016-01-01", sample_end="2024-12-31")
+res = model.simulate(
+    horizon1=63, horizon2=261, ndays=10, nsims=10_000,
+    shock_type="custom_normal", start_vals=("2024-01-01", 0.5),
 )
 res["VaR_99"]           # read a VaR result by column name
 res.plot_distribution() # Plotly figure
 
 # Everything in the config, saved to the output folder
-run = vf.run_garch_var().save()
-run.backtest().save()
-vf.run_circular_bootstrap().save()
+run = vf.run_garch_var()
+run.save()
+backtest = run.backtest()
+backtest.save()
+bootstrap = vf.run_circular_bootstrap()
+bootstrap.save()
 ```
 
 ## Configuration and data
 
-The configured GARCH run uses `custom_normal` shocks and draws starting values from the
-last year of each sample at the configured quantiles.
+### GARCH starting values and shocks
+
+The batch defaults rank starting states using the one-day variance forecast for an index
+or the one-day portfolio volatility forecast for a portfolio. The ranking covers the last
+12 months of each estimation sample. The default `custom_normal` shocks are multiplied
+by √2 for the first five simulated days after the lag. Set `uplift_days: 0` to disable
+the adjustment.
+
+```yaml
+garch_settings:
+  # Add these to the existing GARCH settings.
+  start_point_lookback_months: 12
+  start_point_quantiles: [0.50]
+  shocks:
+    type: custom_normal
+    random_seed: 1
+    uplift_days: 5
+    uplift_multiplier: 1.4142135623730951
+```
+
+Use `start_point_window: [start, end]` for a fixed, inclusive starting-state window
+within each estimation sample. For direct simulations and monitoring, pass
+`start_vals=(start, end, quantile)` to select both dates or `(start, quantile)` to
+rank through the estimation sample end. Omitting `start_vals` uses the final fitted state.
+
+Set `type: bootstrap` to resample shocks for the whole path or `type: custom_bootstrap`
+to resample during the lag and draw normal shocks afterward. This example searches 2024
+for a 30-observation window at the 95th percentile of realized volatility.
+Merge these settings into the existing `garch_settings` section for an estimation
+sample that covers 2024.
+
+```yaml
+garch_settings:
+  number_of_periods: 1
+  start_point_window: ["2024-10-01", "2024-12-31"]
+  start_point_quantiles: [0.50]
+  shocks:
+    type: bootstrap
+    random_seed: 1
+    bootstrap_window_days: 30
+    bootstrap_volatility_quantile: 0.95
+    bootstrap_search_window: ["2024-01-01", "2024-12-31"]
+```
+
+Omit `bootstrap_search_window` to search the entire estimation sample. The ranking
+uses weighted daily log returns for a portfolio, and resampling keeps the constituents'
+shocks together. For a fixed bootstrap window, replace the three `bootstrap_` settings
+above with `bootstrap_window: ["2024-07-01", "2024-12-31"]`. Monitoring uses the
+configured shock settings when it calculates GARCH VaR.
+
+GARCH results and the batch Excel and Parquet exports record the starting window,
+selected date and quantile, bootstrap dates, seed, and applied uplift. Read the JSON
+in `StartingValues` by ticker. Divide the residual or volatility by `return_scale`
+to express it in daily log-return units.
+
+```python
+import json
+
+row = run.results.iloc[0]  # run from the quick start
+starting_values = json.loads(row["StartingValues"])
+for ticker, state in starting_values.items():
+    print(ticker, row["StartingValueSelectedDate"], state["volatility"] / state["return_scale"])
+```
+
+See section 4 and appendices A and B for the dated model specification. The
+[original PDF](docs/GARCH%20Simulation%20-%20Technical%20Documentation%20-%202024-03-06.pdf)
+and its [Word transcription](docs/GARCH%20Simulation%20-%20Technical%20Documentation%20-%202024-03-06.docx)
+document the methodology underlying the package defaults.
+
+### Config and data lookup
 
 Nothing is read at import time.
 
@@ -54,14 +124,41 @@ Files loaded by path are cached and shared until the file changes.
 with vf.use_data("tests/fixtures/pricing_sample.csv"):
     vf.VarData("CMOS").plot_rolling_volatility()
 
-cfg = vf.Config.load("configs/var_config_volfactor.yml").with_garch(nsims=2_000).with_factors("agy_cmo")
+cfg = vf.Config.load("configs/var_config_volfactor.yml")
 vf.run_garch_var(cfg, data="other_prices.parquet")
 ```
 
 Relative paths in the config file (`pricing_data`, `loc_output`) are relative to the config
 file itself.
 
+Set `description` directly on an index or portfolio entry in `var_settings`. Charts use
+that description when available and otherwise use the vendor descriptions in the pricing file.
+
+```yaml
+var_settings:
+  G1P0:
+    tickers: [G1P0]
+    ndays: [10, 252]
+    weights: None
+    description: ICE BofA 1-3 Year US Agency Index
+```
+
+Initialize by ticker, factor ID, or configured description. Description matching ignores case
+and surrounding spaces, and the matching description must identify a single factor.
+
+```python
+by_ticker = vf.VarData("G1P0")
+by_id = vf.VarData.from_id("G1P0")
+by_description = vf.VarData.from_description("ICE BofA 1-3 Year US Agency Index")
+```
+
+Use `garch_settings` and `var_settings` in the YAML to change simulation settings and factor
+selection. For programmatic configuration, pass a settings mapping to `Config.from_dict()`.
+
 ### Refresh pricing data
+
+The [pricing refresh notebook](notebooks/update_pricing_data.ipynb) walks through downloading,
+reviewing and publishing an update to the combined CSV.
 
 Use the latest-observation report to see how far the current CSV goes for each ticker
 and source. `LastObservation` is blank for a series without a dated, finite, positive price.
@@ -114,7 +211,7 @@ src/volatility_factor/
   plotting.py       Plotly charts (every function returns a go.Figure)
   pricing.py        prepare_pricing_update, update_pricing_data
   results.py        VaRResult, to_long
-notebooks/          main run, backtesting, monitoring, ProjectOverview (end-to-end guide)
+notebooks/          pricing refresh, main run, backtesting, monitoring, ACE factors and overview
 configs/            var_config_volfactor.yml
 docs/               ProjectOverview.html (executed export of the overview notebook)
 tests/              unit tests + exact regression tests against reference outputs
@@ -126,7 +223,7 @@ Each constituent's fit is a `GarchFit` holding the full `arch` result, so nothin
 be copied out by hand:
 
 ```python
-g = vf.GarchSim.from_id("agy_cmo", sample_start="2016-01-01", sample_end="2024-12-31").fit()
+g = vf.GarchSim.from_id("agy_cmo", sample_start="2016-01-01", sample_end="2024-12-31")
 fit = g.fits["CMOS"]
 fit.aic, fit.params, fit.summary(), fit.forecast(horizon=5)   # any arch attribute
 fit.yscale, fit.attempts                                       # how it was fitted
@@ -152,24 +249,50 @@ Portfolio coverage also flags a lack of consecutive aligned prices. The GARCH ba
 writes its sample-coverage workbook if every model is skipped and raises an error before
 publishing new VaR results.
 
-### Backtesting
+### Backtesting and monitoring
 
-Batch backtesting assigns each VaR quantile its expected exception rate. For example,
-95% VaR uses a 5% rate. The test report includes the number of usable returns. A window
-with zero returns has blank statistics and a blank independence decision.
+Set the dates in the [backtesting notebook](notebooks/backtesting.ipynb) or
+[monitoring notebook](notebooks/monitoring_main.ipynb). Both can calculate VaR
+using GARCH or Historical VaR, or use a CSV with one threshold per factor and
+liquidation horizon.
 
-### Quarterly drawdown
+```csv
+ID,NDays,VaR
+G1P0,1,1.25
+G1P0,10,3.50
+```
 
-`drawdown_report()` finds the worst 10-day log return ending in each monitoring quarter.
-It uses configured portfolio weights and includes factors with a 10-day liquidation horizon.
-The report gives the corresponding arithmetic loss as a percentage and shows the dates of
-the window.
+All three columns are required. Use IDs from `var_settings` so the config can
+resolve the tickers and portfolio weights. VaR is in arithmetic percent, so
+`3.50` means 3.50%. Duplicate ID and horizon pairs raise an error.
 
 ```python
+import volatility_factor as vf
 from volatility_factor import monitoring
 
-periods = monitoring.MonitoringPeriods.from_config()
-drawdowns = monitoring.drawdown_report(periods, quarters=[1, 2, 3])
+window = ("2025-04-01", "2025-06-30")
+backtests = vf.run_backtests(var_file="published_var.csv", forecast_window=window)
+exceptions = monitoring.exception_report([window], var_file="published_var.csv")
+shortfalls = monitoring.shortfall_report("G1P0", window, ndays=10, var_file="published_var.csv")
+drawdowns = monitoring.drawdown_report({2: window}, var_file="published_var.csv")
+```
+
+`exception_report()` accepts one or more observation windows. It reports
+unadjusted counts for one day and includes the independence test and clustering
+adjustment for longer horizons. With a CSV, `drawdown_report()` uses its 10-day
+rows and compares the worst realized arithmetic drawdown to the supplied VaR.
+
+For calculated thresholds, specify the estimation window for monitoring.
+Historical VaR uses overlapping observed returns within that window and the
+requested empirical lower-tail quantile. Use `NonParametricVar.historical_var()` for
+one factor or `run_historical_var()` for the configured batch. Batch backtesting also accepts
+previously saved wide results. CSV thresholds default to a 95% confidence
+level for the expected exception rate, adjustable with `var_level`.
+
+```python
+sample = ("2016-01-01", "2024-12-31")
+historical = monitoring.exception_report([window], sample_window=sample, method="historical")
+historical_backtests = vf.run_backtests(method="historical")
 ```
 
 Plotly charts use the FHLBank Topeka color palette. Negative returns and backtest breaks
