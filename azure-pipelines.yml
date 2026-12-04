@@ -9,6 +9,12 @@ jobs:
   - checkout: self
     clean: true
 
+  - task: UsePythonVersion@0
+    displayName: Select Python 3.13
+    inputs:
+      versionSpec: '3.13'
+      addToPath: true
+
   - task: Bash@3
     displayName: Build and checksum the wheel
     inputs:
@@ -17,19 +23,19 @@ jobs:
       script: |
         set -euo pipefail
 
-        if ! python3 -m pip --version; then
-          printf '%s\n' 'The build agent needs Python 3 with pip on PATH.' >&2
+        if ! python -m pip --version; then
+          printf '%s\n' 'The selected Python 3.13 interpreter needs pip.' >&2
           exit 1
         fi
 
         mkdir -p "$ARTIFACT_DIR"
-        python3 -m pip --disable-pip-version-check wheel --no-deps --wheel-dir "$ARTIFACT_DIR" .
+        python -m pip --disable-pip-version-check wheel --no-deps --wheel-dir "$ARTIFACT_DIR" .
 
         cd "$ARTIFACT_DIR"
         sha256sum --binary -- *.whl > SHA256SUMS
         {
           printf 'commit=%s\nbuild_id=%s\n' "$BUILD_SOURCEVERSION" "$BUILD_BUILDID"
-          python3 --version
+          python --version
         } > build-info.txt
     env:
       ARTIFACT_DIR: '$(Build.ArtifactStagingDirectory)/wheel'
