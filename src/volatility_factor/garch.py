@@ -132,6 +132,7 @@ class GarchSim(VarData):
         "std_residuals",
         "conditional_vol",
         "std_returns",
+        "_starting_score_cache",
     )
 
     def __init__(
@@ -431,6 +432,42 @@ class GarchSim(VarData):
             raise ValueError("The starting-value quantile must be between 0 and 1")
         return start, end, quantile
 
+    @cached_property
+    def _starting_score_cache(self) -> dict[tuple[str, str], pd.Series]:
+        """Cache the most recent starting-state window for this fit."""
+        return {}
+
+    def _starting_scores(self, start: str, end: str) -> pd.Series:
+        """Rank fitted starting dates once per window across horizons and quantiles."""
+        window = start, end
+        cached = self._starting_score_cache.get(window)
+        if cached is not None:
+            return cached
+
+        forecast_start = max(pd.Timestamp(start), self.training_data.index[0])
+        if forecast_start > pd.Timestamp(end):
+            raise ValueError(f"No fitted returns in starting-value window {start} through {end}")
+        forecasts = [
+            fit.forecast(horizon=1, start=forecast_start, reindex=False).variance.iloc[:, 0].loc[:end]
+            for fit in self.garch_fit
+        ]
+        scores = forecasts[0]
+        if not self.single_index:
+            sigmas = np.sqrt(np.column_stack(forecasts))
+            rho = self.std_residuals.corr().values
+            portfolio_sigmas = []
+            for sigma in sigmas:
+                scale = np.diag(sigma)
+                covariance = scale.dot(rho).dot(scale)
+                portfolio_sigmas.append(np.sqrt(self.weights.dot(covariance).dot(self.weights)))
+            scores = pd.Series(portfolio_sigmas, index=scores.index)
+        scores = scores.loc[np.isfinite(scores)]
+        if scores.empty:
+            raise ValueError(f"No usable volatility forecasts from {start} through {end}")
+
+        self._starting_score_cache = {window: scores}
+        return scores
+
     def _initial_state(
         self, selection: tuple[str, str, float] | None
     ) -> tuple[pd.Timestamp, np.ndarray, np.ndarray]:
@@ -439,27 +476,7 @@ class GarchSim(VarData):
             selected = self.residuals.index[-1]
         else:
             start, end, quantile = selection
-            first_return = self.training_data.index[0]
-            forecast_start = max(pd.Timestamp(start), first_return)
-            if forecast_start > pd.Timestamp(end):
-                raise ValueError(f"No fitted returns in starting-value window {start} through {end}")
-            forecasts = [
-                fit.forecast(horizon=1, start=forecast_start, reindex=False).variance.iloc[:, 0].loc[:end]
-                for fit in self.garch_fit
-            ]
-            scores = forecasts[0]
-            if not self.single_index:
-                sigmas = np.sqrt(np.column_stack(forecasts))
-                rho = self.std_residuals.corr().values
-                portfolio_sigmas = []
-                for sigma in sigmas:
-                    scale = np.diag(sigma)
-                    covariance = scale.dot(rho).dot(scale)
-                    portfolio_sigmas.append(np.sqrt(self.weights.dot(covariance).dot(self.weights)))
-                scores = pd.Series(portfolio_sigmas, index=scores.index)
-            scores = scores.loc[np.isfinite(scores)]
-            if scores.empty:
-                raise ValueError(f"No usable volatility forecasts from {start} through {end}")
+            scores = self._starting_scores(start, end)
             target = scores.quantile(quantile, interpolation="higher")
             selected = scores.index[scores == target][0]
         residuals = self.residuals.loc[selected].to_numpy()
@@ -581,16 +598,13 @@ class GarchSim(VarData):
             sim_paths = ysims / self.yscale[0]
         else:
             ysims = np.empty_like(shocks)
-            residsims = np.empty_like(shocks)
-            sigmasims = np.empty_like(shocks)
             for i in range(len(self.tickers)):
                 coefs = np.array(self.coefficients[i]).squeeze()
                 mean = np.array(self.constant_mean[i])
-                ysims[:, :, i], residsims[:, :, i], sigmasims[:, :, i] = nday_price_sim(
+                ysims[:, :, i] = nday_price_sim(
                     horizon=horizon, shocks=shocks[:, :, i], coefs=coefs, mean=mean,
                     resid_start=residuals[i], sigma_start=sigmas[i], nsims=nsims,
-                )
-                ysims[:, :, i] = ysims[:, :, i] / self.yscale[i]
+                )[0] / self.yscale[i]
             sim_paths = np.empty(shape=(nsims, horizon))
             for i in range(nsims):
                 sim_paths[i, :] = ysims[i, :, :].dot(self.weights)

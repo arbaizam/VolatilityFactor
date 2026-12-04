@@ -1,29 +1,27 @@
-"""Pricing data and the :class:`VarData` base class.
+"""Historical prices and returns for a factor, with public pricing-data imports.
 
-Pricing data is never read at import time. Every model takes an optional ``data=``
-argument (a :class:`PricingData`, a path to a CSV/parquet file, or a DataFrame). When it
-is omitted, the active data is resolved lazily, in order:
-
-1. :func:`set_data` / :func:`use_data`
-2. the ``VOLFACTOR_DATA`` environment variable
-3. ``data_settings.pricing_data`` in the active config file
-
-Files loaded by path are cached and refreshed when the file changes.
+Pass ``data=`` explicitly or use the active pricing source resolved by :func:`get_data`.
 """
 
 from __future__ import annotations
 
-import os
-import warnings
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from functools import cached_property
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar, Union
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 import pandas as pd
 
+from volatility_factor._coverage import COVERAGE_COLUMNS, portfolio_coverage
+from volatility_factor._pricing_data import (
+    DATA_ENV_VAR,
+    PRICE_COLUMNS,
+    DataLike,
+    PricingData,
+    get_data,
+    set_data,
+    use_data,
+)
 from volatility_factor._utils import clear_cached_properties
 from volatility_factor._var_inputs import VaRFile, var_for_factor
 from volatility_factor.config import ConfigLike, get_config
@@ -35,599 +33,14 @@ if TYPE_CHECKING:
     from volatility_factor.garch import GarchSim
     from volatility_factor.nonparametric import NonParametricVar
 
-DATA_ENV_VAR = "VOLFACTOR_DATA"
-PRICE_COLUMNS = ("Date", "Ticker", "Source", "Description", "Price")
+__all__ = [
+    "COVERAGE_COLUMNS", "DATA_ENV_VAR", "PRICE_COLUMNS", "DataLike", "PricingData",
+    "VarData", "get_data", "set_data", "use_data",
+]
 
-DataLike = Union["PricingData", str, os.PathLike[str], pd.DataFrame]  # noqa: UP007 (forward ref)
 _VarDataT = TypeVar("_VarDataT", bound="VarData")
 
 
-class PricingData:
-    """Long-format index prices: ``Date, Ticker, Source, Description, Price``.
-
-    Build one with :meth:`from_csv`, :meth:`from_parquet` or :meth:`from_frame`.
-    Rows are sorted by ``Ticker, Date``.
-    """
-
-    def __init__(self, frame: pd.DataFrame, *, source: str | None = None) -> None:
-        """Wrap an already-normalised price DataFrame.
-
-        Use the ``from_*`` constructors for files and raw frames.
-
-        Parameters
-        ----------
-        frame : pandas.DataFrame
-            rows with ``Date, Ticker, Source, Description, Price``.
-        source : str | None
-            where the data came from (shown in messages).
-
-        Raises
-        ------
-        ValueError
-            if a required column is missing.
-        """
-        missing = [c for c in PRICE_COLUMNS if c not in frame.columns]
-        if missing:
-            raise ValueError(f"Pricing data is missing required columns: {missing}")
-        self._frame = frame
-        self.source = source
-
-    # ------------------------------------------------------------- constructors
-    @classmethod
-    def from_csv(cls, path: str | os.PathLike, **read_csv_kwargs: Any) -> PricingData:
-        """Read the standard pricing CSV (prices may contain thousands separators)."""
-        kwargs = {
-            "parse_dates": ["Date"],
-            "dtype": {"Price": np.float64},
-            "thousands": ",",
-            **read_csv_kwargs,
-        }
-        return cls.from_frame(pd.read_csv(path, **kwargs), source=str(path))
-
-    @classmethod
-    def from_parquet(cls, path: str | os.PathLike) -> PricingData:
-        """Read a parquet file with the standard pricing columns."""
-        return cls.from_frame(pd.read_parquet(path), source=str(path))
-
-    @classmethod
-    def from_frame(cls, frame: pd.DataFrame, *, source: str | None = "DataFrame") -> PricingData:
-        """Normalise an in-memory DataFrame (dates parsed, prices as float64)."""
-        df = frame.copy()
-        df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
-        if df["Price"].dtype == object:
-            df["Price"] = df["Price"].astype("string").str.replace(",", "", regex=False)
-        df["Price"] = df["Price"].astype(np.float64)
-        return cls(df.sort_values(by=["Ticker", "Date"]), source=source)
-
-    @classmethod
-    def load(cls, path: str | os.PathLike) -> PricingData:
-        """Load by file extension (``.csv`` or ``.parquet``)."""
-        suffix = Path(path).suffix.lower()
-        if suffix == ".parquet":
-            return cls.from_parquet(path)
-        if suffix in {".csv", ".txt"}:
-            return cls.from_csv(path)
-        raise ValueError(f"Unsupported pricing data file type: {path}")
-
-    # ------------------------------------------------------------------ access
-    @property
-    def frame(self) -> pd.DataFrame:
-        """The underlying DataFrame (treat as read-only)."""
-        return self._frame
-
-    @cached_property
-    def tickers(self) -> list[str]:
-        """Sorted list of tickers in the data."""
-        return sorted(self._frame["Ticker"].unique())
-
-    def rows(self, tickers: Sequence[str]) -> pd.DataFrame:
-        """Rows for ``tickers`` (a copy with a fresh RangeIndex)."""
-        missing = [t for t in tickers if t not in set(self.tickers)]
-        if missing:
-            raise KeyError(f"Tickers not found in pricing data ({self.source}): {missing}")
-        return self._frame[self._frame["Ticker"].isin(tickers)].copy().reset_index(drop=True)
-
-    def filter(
-        self,
-        tickers: Sequence[str] | None = None,
-        start: str | None = None,
-        end: str | None = None,
-    ) -> PricingData:
-        """Return a new :class:`PricingData` restricted to tickers and/or dates."""
-        df = self._frame
-        if tickers is not None:
-            df = df[df["Ticker"].isin(list(tickers))]
-        if start is not None:
-            df = df[df["Date"] >= pd.Timestamp(start)]
-        if end is not None:
-            df = df[df["Date"] <= pd.Timestamp(end)]
-        return PricingData(df, source=self.source)
-
-    def date_range(self, ticker: str | None = None) -> tuple[pd.Timestamp, pd.Timestamp]:
-        """First and last date, for one ticker or for the whole data set.
-
-        Parameters
-        ----------
-        ticker : str | None
-            ticker to restrict to; ``None`` for all rows.
-
-        Returns
-        -------
-        tuple[pandas.Timestamp, pandas.Timestamp]
-            ``(first_date, last_date)``.
-        """
-        df = self._frame if ticker is None else self._frame[self._frame["Ticker"] == ticker]
-        return df["Date"].min(), df["Date"].max()
-
-    def latest_observations(self) -> pd.DataFrame:
-        """Report the last valid pricing date for each ticker and source.
-
-        The report includes today's date, the latest available description and a blank
-        observation date for series with no dated, finite, positive price.
-        """
-        frame = self._frame.assign(
-            LastObservation=self._frame["Date"].where(_valid_observations(self._frame)).dt.normalize()
-        )
-        report = (
-            frame.sort_values("Date", kind="stable", na_position="first")
-            .groupby(["Ticker", "Source"], as_index=False, dropna=False, observed=True)
-            .agg(Description=("Description", "last"), LastObservation=("LastObservation", "max"))
-        )
-        report.insert(0, "CurrentDate", pd.Timestamp.today().normalize())
-        return report
-
-    # --------------------------------------------------------- observation QA
-    def _window(
-        self, start: str | None, end: str | None, priced_only: bool = False
-    ) -> pd.DataFrame:
-        """Rows between ``start`` and ``end`` (inclusive; ``None`` means open-ended).
-
-        Parameters
-        ----------
-        start, end : str | None
-            date bounds (``YYYY-MM-DD``).
-        priced_only : bool
-            keep only dated observations with finite, positive prices.
-            Otherwise, undated rows are kept for reporting.
-        """
-        df = self._frame
-        if priced_only:
-            df = df[_valid_observations(df)]
-        if start is not None:
-            df = df[df["Date"].isna() | df["Date"].ge(pd.Timestamp(start))]
-        if end is not None:
-            df = df[df["Date"].isna() | df["Date"].le(pd.Timestamp(end))]
-        return df
-
-    @staticmethod
-    def _vendor_calendars(
-        window: pd.DataFrame, min_vendor_share: float = 0.5
-    ) -> dict[str, pd.DatetimeIndex]:
-        """Expected pricing dates per vendor (``Source``) within ``window``.
-
-        A date is expected for a vendor when at least ``min_vendor_share`` of that vendor's
-        indices that are live on the date (between their first and last price) are priced on
-        it. This ignores dates only a few indices are priced on, such as weekend month-end
-        marks.
-        """
-        calendars = {}
-        for source, group in window.groupby("Source"):
-            priced = group.drop_duplicates(["Ticker", "Date"]).groupby("Date")["Ticker"].size()
-            spans = group.groupby("Ticker")["Date"].agg(["min", "max"])
-            dates = priced.index.values
-            started = np.searchsorted(np.sort(spans["min"].values), dates, side="right")
-            ended = np.searchsorted(np.sort(spans["max"].values), dates, side="left")
-            live = np.maximum(started - ended, 1)
-            keep = priced.values >= min_vendor_share * live
-            calendars[source] = pd.DatetimeIndex(dates[keep])
-        return calendars
-
-    def _resolve_tickers(self, tickers: str | Sequence[str] | None) -> list[str]:
-        """Normalise a ticker argument and check every ticker exists."""
-        if tickers is None:
-            return list(self.tickers)
-        tickers = [tickers] if isinstance(tickers, str) else list(tickers)
-        missing = [t for t in tickers if t not in set(self.tickers)]
-        if missing:
-            raise KeyError(f"Tickers not found in pricing data ({self.source}): {missing}")
-        return tickers
-
-    def coverage_report(
-        self,
-        tickers: str | Sequence[str] | None = None,
-        start: str | None = None,
-        end: str | None = None,
-        max_gap_days: int = 5,
-        stale_days: int = 5,
-        min_vendor_share: float = 0.5,
-    ) -> pd.DataFrame:
-        """Summarise price observations by index to spot incomplete pricing.
-
-        An index's *expected* dates are its vendor's (``Source``) pricing dates between the
-        index's own first and last observation. A vendor pricing date is one on which at
-        least ``min_vendor_share`` of that vendor's live indices are priced, so vendor
-        holidays and sporadic dates (e.g. weekend month-end marks) are not counted as missing.
-
-        Parameters
-        ----------
-        tickers : str | Sequence[str] | None
-            tickers to report on; ``None`` for every ticker in the data.
-        start, end : str | None
-            restrict the check to this date window (``YYYY-MM-DD``).
-        max_gap_days : int
-            calendar days between consecutive observations above which a gap
-            is flagged.
-        stale_days : int
-            number of consecutive observations with an unchanged price at or
-            above which the run is flagged as stale.
-        min_vendor_share : float
-            share of a vendor's live indices that must be priced on a
-            date for it to count as an expected date.
-
-        Returns
-        -------
-        pandas.DataFrame
-            One row per ticker with ``Ticker, Description, Source, FirstDate, LastDate,
-            Observations, ExpectedObservations, MissingObservations, CoveragePct,
-            LargestGapDays, LargestGapStart, LargestGapEnd, GapsOverThreshold,
-            LongestStaleRun, DuplicateDates, InvalidDates, MissingPrices, NonFinitePrices,
-            NonPositivePrices, MissingSources,
-            WeekendObservations, StartsLate, EndsEarly, Status, Issues``.
-
-            ``Status`` is ``"Review"`` when any issue is found: missing vendor dates, gaps
-            longer than ``max_gap_days`` that span vendor pricing dates, stale runs,
-            duplicate or invalid dates, missing sources, missing or invalid prices, or prices
-            ending before the vendor's last pricing date. ``LargestGapDays``, ``WeekendObservations`` and
-            ``StartsLate`` (usually the index's inception) are informational.
-
-        Examples
-        --------
-        >>> vf.get_data().coverage_report(start="2016-01-01").query("Status == 'Review'")
-        """
-        window = self._window(start, end)
-        calendars = self._vendor_calendars(window[_valid_observations(window)], min_vendor_share)
-        rows = []
-        for ticker in self._resolve_tickers(tickers):
-            group = window[window["Ticker"] == ticker].sort_values("Date")
-            rows.append(_coverage_row(ticker, group, calendars, max_gap_days, stale_days))
-        return pd.DataFrame(rows, columns=COVERAGE_COLUMNS)
-
-    def gaps(
-        self,
-        ticker: str,
-        min_days: int = 5,
-        start: str | None = None,
-        end: str | None = None,
-        min_vendor_share: float = 0.5,
-    ) -> pd.DataFrame:
-        """Every gap between consecutive observations of one index longer than ``min_days``.
-
-        Parameters
-        ----------
-        ticker : str
-            the index to inspect.
-        min_days : int
-            minimum gap, in calendar days, to report.
-        start, end : str | None
-            restrict to this date window (``YYYY-MM-DD``).
-        min_vendor_share : float
-            see :meth:`coverage_report`.
-
-        Returns
-        -------
-        pandas.DataFrame
-            One row per gap: ``LastPriceDate`` (before the gap), ``NextPriceDate``,
-            ``CalendarDays`` and ``MissingVendorDates`` (dates the vendor priced other indices
-            but not this one).
-        """
-        self._resolve_tickers(ticker)
-        window = self._window(start, end, priced_only=True)
-        group = window[window["Ticker"] == ticker]
-        dates = pd.DatetimeIndex(np.sort(group["Date"].unique()))
-        columns = ["LastPriceDate", "NextPriceDate", "CalendarDays", "MissingVendorDates"]
-        if len(dates) < 2:
-            return pd.DataFrame(columns=columns)
-        calendar = self._vendor_calendars(window, min_vendor_share).get(
-            group["Source"].iloc[0], dates
-        )
-        days = np.diff(dates.values).astype("timedelta64[D]").astype(int)
-        rows = []
-        for i in np.flatnonzero(days > min_days):
-            before, after = dates[i], dates[i + 1]
-            missing = int(((calendar > before) & (calendar < after)).sum())
-            rows.append([before, after, int(days[i]), missing])
-        return pd.DataFrame(rows, columns=columns)
-
-    def observation_counts(
-        self,
-        freq: str = "ME",
-        tickers: str | Sequence[str] | None = None,
-        start: str | None = None,
-        end: str | None = None,
-        normalize: bool = False,
-    ) -> pd.DataFrame:
-        """Priced observations per index per period (rows = period end, columns = tickers).
-
-        Parameters
-        ----------
-        freq : str
-            pandas period frequency, e.g. ``"ME"`` (month), ``"QE"`` (quarter) or
-            ``"YE"`` (year).
-        tickers : str | Sequence[str] | None
-            tickers to include; ``None`` for all.
-        start, end : str | None
-            restrict to this date window (``YYYY-MM-DD``).
-        normalize : bool
-            return coverage (observations / vendor dates in the period) instead
-            of counts. Periods without a vendor calendar and periods before an
-            index's first observation are ``NaN``.
-
-        Returns
-        -------
-        pandas.DataFrame
-            DataFrame of counts (or coverage fractions).
-        """
-        tickers = self._resolve_tickers(tickers)
-        window = self._window(start, end, priced_only=True)
-        subset = window[window["Ticker"].isin(tickers)].drop_duplicates(["Ticker", "Date"])
-        periods = pd.Series(1, index=pd.DatetimeIndex(window["Date"].unique())).resample(freq).sum()
-        counts = (
-            subset.groupby(["Ticker", pd.Grouper(key="Date", freq=freq)]).size()
-            .unstack("Ticker").reindex(index=periods.index, columns=tickers).fillna(0).astype(int)
-        )
-        counts.index.name = "Date"
-        if not normalize:
-            return counts
-
-        calendars = self._vendor_calendars(window)
-        source_of = subset.groupby("Ticker")["Source"].first()
-        first_of = subset.groupby("Ticker")["Date"].min()
-        coverage = pd.DataFrame(np.nan, index=counts.index, columns=tickers)
-        for ticker in tickers:
-            calendar = calendars.get(source_of.get(ticker))
-            if calendar is None:
-                continue
-            # Start at each index's first valid observation.
-            calendar = calendar[calendar >= first_of[ticker]]
-            expected = pd.Series(1, index=calendar).resample(freq).sum().reindex(counts.index)
-            # Count only vendor pricing dates, so off-calendar prints can't push coverage
-            # above 100%.
-            own = subset.loc[subset["Ticker"] == ticker, "Date"]
-            on_calendar = own[own.isin(calendar)]
-            observed = pd.Series(1, index=pd.DatetimeIndex(on_calendar)).resample(freq).sum()
-            share = observed.reindex(counts.index).fillna(0) / expected
-            # Period labels are period ends, so the period holding the first price qualifies.
-            coverage[ticker] = share.where(counts.index >= first_of[ticker])
-        return coverage
-
-    def plot_observation_counts(
-        self,
-        *,
-        title: str | None = None,
-        width: int | None = None,
-        height: int | None = None,
-        **kwargs: Any,
-    ) -> go.Figure:
-        """See :func:`volatility_factor.plotting.observation_heatmap`."""
-        from volatility_factor.plotting import observation_heatmap
-
-        return observation_heatmap(self, title=title, width=width, height=height, **kwargs)
-
-    def __len__(self) -> int:
-        """Number of price rows."""
-        return len(self._frame)
-
-    def __repr__(self) -> str:
-        """Short summary: row count, ticker count and source."""
-        return f"PricingData(rows={len(self)}, tickers={len(self.tickers)}, source={self.source!r})"
-
-
-COVERAGE_COLUMNS = [
-    "Ticker", "Description", "Source", "FirstDate", "LastDate", "Observations",
-    "ExpectedObservations", "MissingObservations", "CoveragePct", "LargestGapDays",
-    "LargestGapStart", "LargestGapEnd", "GapsOverThreshold", "LongestStaleRun",
-    "DuplicateDates", "InvalidDates", "MissingPrices", "NonFinitePrices", "NonPositivePrices",
-    "MissingSources", "WeekendObservations",
-    "StartsLate", "EndsEarly", "Status", "Issues",
-]  # fmt: skip
-
-
-def _valid_observations(frame: pd.DataFrame) -> pd.Series:
-    """Identify dated observations with finite, positive prices."""
-    price = frame["Price"]
-    return frame["Date"].notna() & np.isfinite(price) & price.gt(0)
-
-
-def _longest_run(values: np.ndarray) -> int:
-    """Length of the longest run of consecutive equal, non-missing values."""
-    if len(values) == 0:
-        return 0
-    longest = current = 1
-    for prev, cur in zip(values[:-1], values[1:], strict=True):
-        current = current + 1 if (cur == prev and not np.isnan(cur)) else 1
-        longest = max(longest, current)
-    return longest
-
-
-def _coverage_row(
-    ticker: str,
-    group: pd.DataFrame,
-    calendars: dict[str, pd.DatetimeIndex],
-    max_gap_days: int,
-    stale_days: int,
-) -> dict[str, Any]:
-    """Build one :meth:`PricingData.coverage_report` row for one ticker's rows."""
-    prices = group["Price"]
-    dated = group["Date"].dropna()
-    row = {
-        "Ticker": ticker,
-        "Description": group["Description"].iloc[0] if len(group) else None,
-        "Source": group["Source"].iloc[0] if len(group) else None,
-        "FirstDate": pd.NaT,
-        "LastDate": pd.NaT,
-        "Observations": 0,
-        "ExpectedObservations": 0,
-        "MissingObservations": 0,
-        "CoveragePct": np.nan,
-        "LargestGapDays": np.nan,
-        "LargestGapStart": pd.NaT,
-        "LargestGapEnd": pd.NaT,
-        "GapsOverThreshold": 0,
-        "LongestStaleRun": 0,
-        "DuplicateDates": int(dated.duplicated().sum()),
-        "InvalidDates": int(group["Date"].isna().sum()),
-        "MissingPrices": int(prices.isna().sum()),
-        "NonFinitePrices": int(np.isinf(prices).sum()),
-        "NonPositivePrices": int((np.isfinite(prices) & prices.le(0)).sum()),
-        "MissingSources": int(group["Source"].isna().sum()),
-        "WeekendObservations": 0,
-        "StartsLate": False,
-        "EndsEarly": False,
-    }
-    issues = [
-        f"{row[column]} {label}"
-        for column, label in (
-            ("DuplicateDates", "duplicate dates"),
-            ("InvalidDates", "rows without a valid date"),
-            ("MissingPrices", "rows without a price"),
-            ("NonFinitePrices", "non-finite prices"),
-            ("NonPositivePrices", "non-positive prices"),
-            ("MissingSources", "rows without a source"),
-        )
-        if row[column]
-    ]
-
-    priced = group[_valid_observations(group)]
-    if priced.empty:
-        issues.insert(0, "no valid observations in window")
-        return dict(row, Status="Review", Issues="; ".join(issues))
-
-    dates = pd.DatetimeIndex(priced["Date"].unique()).sort_values()
-    first, last = dates[0], dates[-1]
-    calendar = calendars.get(row["Source"], dates)
-    expected = calendar[(calendar >= first) & (calendar <= last)]
-    missing = len(expected.difference(dates))
-
-    days = np.diff(dates.values).astype("timedelta64[D]").astype(int)
-    if len(days):
-        i = int(np.argmax(days))
-        largest, gap_start, gap_end = int(days[i]), dates[i], dates[i + 1]
-    else:
-        largest, gap_start, gap_end = 0, pd.NaT, pd.NaT
-    # Count long gaps only when the vendor priced other indices during them, so vendor-wide
-    # holidays and outages don't flag every index.
-    gaps_over = 0
-    for j in np.flatnonzero(days > max_gap_days):
-        if ((calendar > dates[j]) & (calendar < dates[j + 1])).any():
-            gaps_over += 1
-
-    prices = priced.drop_duplicates("Date")["Price"].to_numpy(dtype=float)
-    stale = _longest_run(prices)
-    weekend = int((dates.dayofweek >= 5).sum())
-    starts_late = bool(len(calendar) and first > calendar[0])
-    ends_early = bool(len(calendar) and last < calendar[-1])
-
-    if missing:
-        issues.append(f"{missing} missing vendor dates")
-    if gaps_over:
-        issues.append(f"{gaps_over} gaps over {max_gap_days} days with vendor prices "
-                      f"(largest gap {largest} days)")
-    if stale >= stale_days:
-        issues.append(f"{stale} consecutive unchanged prices")
-    if ends_early:
-        issues.append(f"ends {last:%Y-%m-%d}, vendor data runs to {calendar[-1]:%Y-%m-%d}")
-
-    coverage = (len(expected) - missing) / len(expected) * 100 if len(expected) else np.nan
-    row.update({
-        "FirstDate": first,
-        "LastDate": last,
-        "Observations": len(dates),
-        "ExpectedObservations": len(expected),
-        "MissingObservations": missing,
-        "CoveragePct": round(coverage, 2),
-        "LargestGapDays": largest,
-        "LargestGapStart": gap_start,
-        "LargestGapEnd": gap_end,
-        "GapsOverThreshold": gaps_over,
-        "LongestStaleRun": stale,
-        "WeekendObservations": weekend,
-        "StartsLate": starts_late,
-        "EndsEarly": ends_early,
-    })
-    return dict(row, Status="Review" if issues else "OK", Issues="; ".join(issues))
-
-
-# --------------------------------------------------------------------------- #
-# Active (default) pricing data
-# --------------------------------------------------------------------------- #
-_active_data: PricingData | None = None
-_path_cache: dict[Path, tuple[tuple[int, int, int], PricingData]] = {}
-
-
-def _load_cached(path: str | os.PathLike) -> PricingData:
-    """Reuse a pricing file while its identity, size and modified time match."""
-    key = Path(path).resolve()
-    stat = key.stat()
-    revision = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-    cached = _path_cache.get(key)
-    if cached is None or cached[0] != revision:
-        cached = (revision, PricingData.load(key))
-        _path_cache[key] = cached
-    return cached[1]
-
-
-def _coerce_data(data: DataLike) -> PricingData:
-    """Turn a :class:`PricingData`, DataFrame or path into :class:`PricingData`."""
-    if isinstance(data, PricingData):
-        return data
-    if isinstance(data, pd.DataFrame):
-        return PricingData.from_frame(data)
-    return _load_cached(data)
-
-
-def get_data(data: DataLike | None = None, config: ConfigLike | None = None) -> PricingData:
-    """Resolve pricing data (see the module docstring for the lookup order)."""
-    if data is not None:
-        return _coerce_data(data)
-    if _active_data is not None:
-        return _active_data
-    env = os.environ.get(DATA_ENV_VAR)
-    if env:
-        return _load_cached(env)
-    try:
-        cfg = get_config(config)
-    except FileNotFoundError:
-        cfg = None
-    if cfg is not None and cfg.pricing_data_path is not None:
-        return _load_cached(cfg.pricing_data_path)
-    raise FileNotFoundError(
-        "No pricing data available. Pass data=..., call set_data(...), set "
-        f"${DATA_ENV_VAR}, or add data_settings.pricing_data to the config file."
-    )
-
-
-def set_data(data: DataLike | None) -> PricingData | None:
-    """Set the active default pricing data (``None`` resets to automatic lookup)."""
-    global _active_data
-    _active_data = None if data is None else _coerce_data(data)
-    return _active_data
-
-
-@contextmanager
-def use_data(data: DataLike) -> Iterator[PricingData]:
-    """Temporarily make ``data`` the active default pricing data."""
-    global _active_data
-    previous = _active_data
-    _active_data = _coerce_data(data)
-    try:
-        yield _active_data
-    finally:
-        _active_data = previous
-
-
-# --------------------------------------------------------------------------- #
-# VarData
-# --------------------------------------------------------------------------- #
 class VarData:
     """Historical prices and returns for one index or a weighted portfolio of indices.
 
@@ -641,10 +54,9 @@ class VarData:
     data : DataLike | None
         pricing data to use (see module docstring). Resolved once, at construction.
     config : ConfigLike | None
-        config used to look up ``volatility_factor_id`` and default data.
+        config used for default data and the label for an explicit factor ID.
     volatility_factor_id : str | None
-        the factor id, if known. Otherwise it is looked up from
-        ``tickers`` in the config.
+        explicit factor ID, if the model represents a configured factor.
 
     Examples
     --------
@@ -692,37 +104,6 @@ class VarData:
             volatility_factor_id=factor.volatility_factor_id,
             **kwargs,
         )
-
-    @classmethod
-    def from_description(
-        cls: type[_VarDataT],
-        description: str,
-        *,
-        data: DataLike | None = None,
-        config: ConfigLike | None = None,
-        **kwargs: Any,
-    ) -> _VarDataT:
-        """Build a model from the description of a configured factor.
-
-        Parameters
-        ----------
-        description : str
-            Description from a ``var_settings`` entry.
-        data : DataLike, optional
-            Pricing data to use.
-        config : ConfigLike, optional
-            Factor configuration. Defaults to the active configuration.
-        **kwargs
-            Additional model constructor arguments.
-
-        Returns
-        -------
-        VarData
-            An instance of the requested model class.
-        """
-        cfg = get_config(config)
-        factor = cfg.factor_by_description(description)
-        return cls.from_id(factor.volatility_factor_id, data=data, config=cfg, **kwargs)
 
     # ------------------------------------------------------------ tickers/weights
     @property
@@ -830,15 +211,18 @@ class VarData:
         Parameters
         ----------
         var_file : str or path-like, optional
-            Read the portfolio's ID and liquidation horizon from the CSV. Supply
-            either a CSV or a numeric VaR. The CSV threshold is arithmetic percent.
+            Arithmetic VaR in percent, keyed by factor ID and liquidation horizon.
+            Use a portfolio constructed by ID. Supply either a CSV or a numeric VaR.
         """
         from volatility_factor.backtesting import VarBacktest
 
         if var_file is not None:
             if var is not None:
                 raise ValueError("Supply either var or var_file")
-            var = var_for_factor(var_file, self.volatility_factor_id, n_liquidation)
+            factor_id = self.volatility_factor_id
+            if factor_id is None:
+                raise ValueError("A VaR CSV requires a factor ID. Use VarData.from_id().")
+            var = var_for_factor(var_file, factor_id, n_liquidation)
             var_is_log = False
 
         return VarBacktest(self.tickers, n_liquidation, weights=self.weights.tolist(),
@@ -916,13 +300,11 @@ class VarData:
     @cached_property
     def description(self) -> str:
         """Chart label from the configured factor description or the vendor descriptions."""
-        try:
-            cfg = get_config(self._config_arg)
-        except FileNotFoundError:
-            cfg = None
-        if cfg is not None:
-            factor_id = self._volatility_factor_id or cfg.find_factor_id(self.tickers)
-            factor = cfg.factors.get(factor_id) if factor_id else None
+        if self.volatility_factor_id is not None:
+            try:
+                factor = get_config(self._config_arg).factors.get(self.volatility_factor_id)
+            except FileNotFoundError:
+                factor = None
             if factor is not None and factor.description:
                 return f"{factor.description} ({self.ticker_description})"
         vendor = self.data.rows(self.tickers).groupby("Ticker")["Description"].first()
@@ -940,19 +322,10 @@ class VarData:
             return str(self.weights)
         return ";".join(str(x) for x in self.weights)
 
-    @cached_property
-    def volatility_factor_id(self) -> str:
-        """The factor id: as given, else looked up from tickers in the config."""
-        if self._volatility_factor_id is not None:
-            return self._volatility_factor_id
-        try:
-            found = get_config(self._config_arg).find_factor_id(self.tickers)
-        except FileNotFoundError:
-            found = None
-        if found is None:
-            warnings.warn(f"Unknown Volatility Factor ID for {self.tickers}", stacklevel=2)
-            return "Unknown"
-        return found
+    @property
+    def volatility_factor_id(self) -> str | None:
+        """Explicit factor ID, or ``None`` for an ad hoc portfolio."""
+        return self._volatility_factor_id
 
     # -------------------------------------------------------------- price QA
     def coverage_report(
@@ -986,34 +359,7 @@ class VarData:
         if self.single_index:
             return report
 
-        window = self.data._window(start, end)
-        rows = window.loc[window["Ticker"].isin(self.tickers) & window["Date"].notna()]
-        present = (
-            rows.assign(Priced=_valid_observations(rows))
-            .groupby(["Date", "Ticker"])["Priced"].any().unstack(fill_value=False)
-            .reindex(columns=self.tickers, fill_value=False)
-        )
-        aligned = present.all(axis=1)
-        has_returns = bool((aligned & aligned.shift(fill_value=False)).any())
-
-        spans = rows.loc[_valid_observations(rows)].groupby("Ticker")["Date"].agg(["min", "max"])
-        report["MissingVsPortfolio"] = 0
-        if len(spans) == len(self.tickers):
-            first, last = spans["min"].max(), spans["max"].min()
-            overlap = present.loc[first:last]
-            missing = (~overlap.loc[overlap.any(axis=1)]).sum()
-            report["MissingVsPortfolio"] = report["Ticker"].map(missing)
-
-        for i, missing in report["MissingVsPortfolio"].items():
-            issues = [report.at[i, "Issues"]]
-            if missing:
-                issues.append(f"{missing} dates priced by other constituents only")
-            if not has_returns:
-                issues.append("insufficient aligned prices for portfolio returns")
-            report.at[i, "Issues"] = "; ".join(filter(None, issues))
-            if report.at[i, "Issues"]:
-                report.at[i, "Status"] = "Review"
-        return report
+        return portfolio_coverage(report, self.data._window(start, end), self.tickers)
 
     # ------------------------------------------------------------------ analysis
     def rolling_volatility(

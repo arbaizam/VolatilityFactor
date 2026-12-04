@@ -106,6 +106,13 @@ class VaRResult(Mapping[str, Any]):
         return f"VaRResult({body})"
 
 
+def _melt_arithmetic_var(results: pd.DataFrame, *, keep_log_var_99: bool = False) -> pd.DataFrame:
+    """Unpivot the arithmetic VaR columns while preserving row and quantile order."""
+    excluded = [*VAR_COLUMNS, *(LOG_VAR_COLUMNS[:-1] if keep_log_var_99 else LOG_VAR_COLUMNS)]
+    id_cols = [column for column in results.columns if column not in excluded]
+    return results.melt(id_vars=id_cols, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
+
+
 def to_long(results: pd.DataFrame | list[Mapping[str, Any]]) -> pd.DataFrame:
     """Melt wide GARCH results to one row per VaR quantile (the saved ``.parquet`` layout).
 
@@ -115,10 +122,8 @@ def to_long(results: pd.DataFrame | list[Mapping[str, Any]]) -> pd.DataFrame:
     if df.columns.empty:
         return pd.DataFrame(columns=["VaRQ", "VaR"])
     df = df.copy()
-    excluded = [*LOG_VAR_COLUMNS[:-1], *VAR_COLUMNS]
-    id_cols = [c for c in df.columns if c not in excluded]
     date_cols = [c for c in DATE_COLUMNS if c in df.columns]
     df[date_cols] = df[date_cols].replace("None", None).apply(pd.to_datetime)
-    df = df.melt(id_vars=id_cols, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
+    df = _melt_arithmetic_var(df, keep_log_var_99=True)
     df["VaRQ"] = df["VaRQ"].str[-2:] + "Q"
     return df

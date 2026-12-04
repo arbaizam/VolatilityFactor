@@ -19,10 +19,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from volatility_factor._pricing_data import DataLike, PricingData, get_data
 from volatility_factor._var_inputs import VaRFile
 from volatility_factor.backtesting import BacktestRun, run_backtests
 from volatility_factor.config import Config, ConfigLike, FactorConfig, get_config
-from volatility_factor.data import DataLike, PricingData, get_data
 from volatility_factor.garch import GarchSim
 from volatility_factor.nonparametric import NonParametricVar
 from volatility_factor.results import CONFIDENCE_LEVELS, VAR_COLUMNS, to_long
@@ -212,31 +212,27 @@ def run_garch_var(
     records: list[dict[str, Any]] = []
     qa: list[dict[str, Any]] = []
     for factor in cfg.factors.values():
-        models: dict[int, GarchSim] = {}  # fitted once per sample window, then reused
-        selections: dict[int, tuple[tuple[str, str], dict[str, Any]]] = {}
+        if not factor.ndays:
+            continue
+        prepared = []
+        for (sample_start, sample_end), forecast in zip(sample_range, forecast_range, strict=True):
+            model = GarchSim(
+                factor.tickers, factor.weights, sample_start, sample_end, data=data, config=cfg,
+                random_seed=g.shocks.random_seed, volatility_factor_id=factor.volatility_factor_id,
+            )
+            failure = _coverage_failure(model, factor, sample_start, sample_end)
+            if failure is not None:
+                if verbose:
+                    print(f"{factor.ticker_list} failed QA check: {sample_start} to {sample_end}")
+                qa.append(failure)
+                continue
+            prepared.append((model, forecast, model.starting_window(g), model.shock_parameters(g.shocks)))
+
         for nday in factor.ndays:
             horizon2 = g.horizon2 + nday - 1
-            for idx, (forecast_start, forecast_end) in enumerate(forecast_range):
-                sample_start, sample_end = sample_range[idx]
-                if idx not in models:
-                    models[idx] = GarchSim(factor.ticker_list, factor.weight_list, sample_start,
-                                           sample_end, data=data, config=cfg,
-                                           random_seed=g.shocks.random_seed,
-                                           volatility_factor_id=factor.volatility_factor_id)
-                garch = models[idx]
+            for model, (forecast_start, forecast_end), start_window, shocks in prepared:
                 for start_point_quantile in g.start_point_quantiles:
-                    failure = _coverage_failure(garch, factor, sample_start, sample_end)
-                    if failure is not None:
-                        if verbose:
-                            print(f"{factor.ticker_list} failed QA check: "
-                                  f"{sample_start} to {sample_end}")
-                        qa.append(failure)
-                        continue
-
-                    if idx not in selections:
-                        selections[idx] = garch.starting_window(g), garch.shock_parameters(g.shocks)
-                    start_window, shocks = selections[idx]
-                    result = garch.simulate(
+                    result = model.simulate(
                         horizon1=g.horizon1, horizon2=horizon2, ndays=nday, nsims=g.nsims,
                         start_vals=(*start_window, start_point_quantile), **shocks,
                     )
@@ -249,8 +245,8 @@ def run_garch_var(
 
                     if verbose:
                         print(f"{factor.ticker_list}: n-days: {nday} | starting quantile: "
-                              f"{start_point_quantile} | sample: {sample_start} to "
-                              f"{sample_end} -- Completed")
+                              f"{start_point_quantile} | sample: {model.sample_start} to "
+                              f"{model.sample_end} -- Completed")
 
     return GarchRun(
         results=pd.DataFrame.from_dict(records),

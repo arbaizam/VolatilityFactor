@@ -39,8 +39,6 @@ def test_config_parsing(config: Config) -> None:
     assert config.factor("G1P0").weights is None  # YAML "None" string
     assert config.garch.start_point_quantiles == (0.50, 0.95)
     assert config.pricing_data_path.name == "pricing_sample.csv"
-    assert config.find_factor_id(["CMOS"]) == "agy_cmo"
-    assert config.find_factor_id(["XXXX"]) is None
 
 
 def test_unknown_config_factor(config: Config) -> None:
@@ -129,35 +127,38 @@ def test_from_id_and_descriptions() -> None:
     assert VarData.from_id("agy_cmo").weight_description == "1"
 
 
-def test_construct_from_configured_description(pricing: PricingData) -> None:
-    """A configured description selects the same portfolio and settings as the factor ID."""
+def test_configured_description_labels_only_the_identified_factor(pricing: PricingData) -> None:
+    """Use configured labels for explicit IDs and vendor labels for raw ticker selections."""
     config = Config.from_dict({"var_settings": {
         "agency": {"tickers": ["G1P0", "CMOS"], "weights": [0.7, 0.3], "ndays": [10],
                    "description": "Agency Bond and CMO Portfolio"},
         "cmo": {"tickers": ["CMOS"], "ndays": [10]},
     }})
-    portfolio = VarData.from_description(" agency bond and cmo portfolio ", data=pricing, config=config)
+    portfolio = VarData.from_id("agency", data=pricing, config=config)
     assert portfolio.volatility_factor_id == "agency"
     assert portfolio.tickers == ["G1P0", "CMOS"] and portfolio.weights.tolist() == [0.7, 0.3]
     assert portfolio.description == "Agency Bond and CMO Portfolio (G1P0;CMOS)"
     assert "Agency Bond and CMO Portfolio" in portfolio.plot_price().layout.title.text
     cmo = VarData.from_id("cmo", data=pricing, config=config)
     assert cmo.description == "ICE BofA US Agency CMO Index (CMOS)"
-    garch = GarchSim.from_description(
-        "Agency Bond and CMO Portfolio", data=pricing, config=config,
+    raw = VarData(portfolio.tickers, portfolio.weights.tolist(), data=pricing, config=config)
+    assert raw.volatility_factor_id is None
+    assert "Agency Bond and CMO Portfolio" not in raw.description
+    garch = GarchSim.from_id(
+        "agency", data=pricing, config=config,
         sample_start=SAMPLE[0], sample_end=SAMPLE[1],
     )
     assert isinstance(garch, GarchSim) and garch.tickers == portfolio.tickers
 
 
-def test_description_lookup_reports_unknown_or_ambiguous_matches() -> None:
-    """Require a unique configured description."""
+def test_configured_factor_lookup_uses_ids(pricing: PricingData) -> None:
+    """Identical labels and tickers can belong to distinct factor IDs."""
     data = {"tickers": ["G1P0"], "ndays": [10], "description": "Agency"}
-    config = Config.from_dict({"var_settings": {"first": data, "second": {**data, "description": "AGENCY"}}})
-    with pytest.raises(KeyError, match="Unknown factor description"):
-        config.factor_by_description("Other")
-    with pytest.raises(ValueError, match="Matching IDs: first, second"):
-        config.factor_by_description("agency")
+    config = Config.from_dict({"var_settings": {"first": data, "second": data}})
+    assert VarData.from_id("first", data=pricing, config=config).volatility_factor_id == "first"
+    assert VarData.from_id("second", data=pricing, config=config).volatility_factor_id == "second"
+    with pytest.raises(KeyError, match="Known ids: first, second"):
+        VarData.from_id("Agency", data=pricing, config=config)
 
 
 def test_changing_tickers_clears_cache() -> None:
@@ -194,13 +195,17 @@ def test_garch_fit_exposes_arch_result() -> None:
 
 
 def test_changing_sample_refits() -> None:
-    """Changing the sample window refits the models."""
+    """Changing the sample window refits the models and refreshes starting-state rankings."""
     garch = GarchSim("CMOS", None, *SAMPLE)
     first = garch.fits["CMOS"]
+    start_values = ("2023-10-01", "2023-12-31", 0.5)
+    garch.get_single_index_startvals(start_values)
     garch.sample_start = "2015-01-01"
     garch.sample_end = "2023-12-31"
     assert garch.fits["CMOS"] is not first
     assert garch.training_data.index.min() >= pd.Timestamp("2015-01-01")
+    fresh = GarchSim("CMOS", None, garch.sample_start, garch.sample_end)
+    assert garch.get_single_index_startvals(start_values) == fresh.get_single_index_startvals(start_values)
 
 
 def test_simulate_result_object() -> None:
@@ -226,11 +231,13 @@ def test_simulate_validation() -> None:
 
 
 def test_backtest_settings_reset_results() -> None:
-    """Changing VaR or the window clears cached results."""
+    """Changing VaR reuses returns, while changing the window recomputes them."""
     bt = VarData("CMOS").backtest(10, var=2.0, start_date="2022-01-01", end_date="2022-12-31")
+    returns = bt.nday_price_return
     breaks_2 = bt.exceptions
     bt.var = 0.5
     assert bt.exceptions > breaks_2
+    assert bt.nday_price_return is returns
     bt.start_date = "2023-01-01"
     bt.end_date = "2023-12-31"
     assert bt.nday_price_return.index.min().year == 2023
@@ -301,12 +308,15 @@ def test_run_backtests_with_no_observations() -> None:
 
 def test_garch_save_without_results(config: Config, pricing: PricingData, tmp_path: Path) -> None:
     """An entirely skipped run publishes QA and keeps the last successful results."""
-    cfg = Config.from_dict(
-        {**config.raw, "var_settings": {"agy_cmo": config.raw["var_settings"]["agy_cmo"]}}
-    )
+    cfg = Config.from_dict({
+        **config.raw,
+        "var_settings": {"agy_cmo": {**config.raw["var_settings"]["agy_cmo"], "ndays": [10, 252]}},
+    })
     recent = pricing.filter(tickers=["CMOS"], start="2024-12-26", end="2024-12-31")
     run = vf.run_garch_var(cfg, data=recent, verbose=False)
-    assert run.results.empty and not run.qa.empty
+    assert run.results.empty
+    assert len(run.qa) == cfg.garch.number_of_periods
+    assert not run.qa.duplicated().any()
     assert run.long.empty
     assert run.backtest().detail.empty
     path = tmp_path / "batch"
@@ -402,6 +412,8 @@ def test_plots_return_figures() -> None:
     backtest = figs[0]
     assert {t.name.split(" (")[0] for t in backtest.data} >= {"Non-negative return", "Break", "VaR"}
     assert "Backtesting Results" in backtest.layout.title.text
+    assert "10-Day Percentage Change" in figs[1].layout.title.text
+    assert "Price" in figs[3].layout.title.text
     assert [t.line.color for t in figs[2].data] == ["#003359", "#058AA8"]
     assert [t.line.color for t in figs[5].data] == ["#003359", "#058AA8", "#AAAD00"]
     assert figs[6].layout.height == 700
@@ -415,7 +427,8 @@ def test_plots_return_figures() -> None:
         assert (fig.layout.title.text, fig.layout.width, fig.layout.height) == ("Review chart", 925, 425)
 
     for plot in (bt.backtest_plot, bt.price_change_plot, bt.price_plot, index.plot_price):
-        assert plot(title_text="Saved title").layout.title.text == "Saved title"
+        with pytest.raises(TypeError, match="title_text"):
+            plot(title_text="Saved title")
 
 
 def test_backtest_plot_loss_colors() -> None:

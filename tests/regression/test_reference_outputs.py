@@ -91,9 +91,9 @@ def test_vardata(golden: Callable[[str], Any]) -> None:
             if attr == "volatility_factor_id":
                 continue
             assert_same(getattr(v, attr), expected, f"{key}.{attr}", approximate=attr != "price_matrix")
-    assert VarData(["G6P0", "G9P0"], [0.5, 0.5]).volatility_factor_id == g["pair"]["volatility_factor_id"]
-    with pytest.warns(UserWarning):
-        assert VarData("M0A0").volatility_factor_id == g["single"]["volatility_factor_id"]
+        assert v.volatility_factor_id is None
+    pair_id = g["pair"]["volatility_factor_id"]
+    assert VarData.from_id(pair_id).volatility_factor_id == pair_id
 
 
 def test_garch_fit(golden: Callable[[str], Any]) -> None:
@@ -275,6 +275,6 @@ def test_monitoring_exceptions(
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         shortfall = monitoring.shortfall_report(
-            "G0BA", multidate_window, sample_window=periods.full, start_vals=("2022-01-01", 0.50),
+            multidate_window, tickers="G0BA", sample_window=periods.full, start_vals=("2022-01-01", 0.50),
         )
     assert_same(shortfall, g["shortfall"])

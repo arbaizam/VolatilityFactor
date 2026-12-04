@@ -143,9 +143,8 @@ def _line(x: pd.Index, y: pd.Series | np.ndarray, name: str, color: str, **kwarg
 # --------------------------------------------------------------------------- #
 def backtest_plot(
     bt: VarBacktest,
-    title_text: str = "Standard",
-    show_break_lines: bool = True,
     *,
+    show_break_lines: bool = True,
     title: str | None = None,
     width: int | None = None,
     height: int | None = None,
@@ -159,12 +158,10 @@ def backtest_plot(
     ----------
     bt : VarBacktest
         Backtest with the returns and thresholds to display.
-    title_text : str
-        Existing title argument. ``"Standard"`` generates a title from the backtest.
     show_break_lines : bool
         Draw a vertical guide at each exception.
     title : str or None
-        Chart title. Overrides ``title_text`` when supplied.
+        Chart title. ``None`` generates a title from the backtest.
     width, height : int or None
         Figure dimensions in pixels.
     """
@@ -196,19 +193,15 @@ def backtest_plot(
             fig.add_vline(x=h, line={"color": COLORS["break_line"], "width": 1}, layer="below")
 
     if title is None:
-        title = (
-            f"{bt.description}: {bt.n_liquidation}-Day Backtesting Results"
-            if title_text == "Standard" else title_text
-        )
+        title = f"{bt.description}: {bt.n_liquidation}-Day Backtesting Results"
     return _style(fig, title, f"{bt.n_liquidation}-Day Percent Change", ".2%",
                   x_range=(bt.start_date, bt.end_date), hovermode="closest", width=width, height=height)
 
 
 def price_change_plot(
     bt: VarBacktest,
-    title_text: str = "Standard",
-    weighted: bool = True,
     *,
+    weighted: bool = True,
     title: str | None = None,
     width: int | None = None,
     height: int | None = None,
@@ -219,12 +212,10 @@ def price_change_plot(
     ----------
     bt : VarBacktest
         Backtest with the price series and date range to display.
-    title_text : str
-        Existing title argument. ``"Standard"`` generates a title from the backtest.
     weighted : bool
         Show the weighted series. Otherwise show one line per index.
     title : str or None
-        Chart title. Overrides ``title_text`` when supplied.
+        Chart title. ``None`` generates a title from the backtest.
     width, height : int or None
         Figure dimensions in pixels.
     """
@@ -241,21 +232,17 @@ def price_change_plot(
         fig.update_layout(showlegend=len(pct_chg.columns) > 1)
 
     if title is None:
-        title = (
-            f"{bt.description}: {bt.n_liquidation}-Day Percentage Change"
-            if title_text == "Standard" else title_text
-        )
+        title = f"{bt.description}: {bt.n_liquidation}-Day Percentage Change"
     fig.update_traces(hovertemplate="%{y:.2%}")
     return _style(fig, title, f"{bt.n_liquidation}-Day Percent Change", ".2%", width=width, height=height)
 
 
 def price_plot(
     vd: VarData,
-    title_text: str = "Standard",
+    *,
     weighted: bool = False,
     start_date: str | None = None,
     end_date: str | None = None,
-    *,
     title: str | None = None,
     width: int | None = None,
     height: int | None = None,
@@ -266,14 +253,12 @@ def price_plot(
     ----------
     vd : VarData
         Index or portfolio with the prices to display.
-    title_text : str
-        Existing title argument. ``"Standard"`` generates a title from the description.
     weighted : bool
         Show the weighted price. Otherwise show one line per index.
     start_date, end_date : str or None
         First and last dates to plot.
     title : str or None
-        Chart title. Overrides ``title_text`` when supplied.
+        Chart title. ``None`` generates a title from the description.
     width, height : int or None
         Figure dimensions in pixels.
     """
@@ -291,7 +276,7 @@ def price_plot(
             fig.add_trace(_line(df.index, df[col], col, _series_color(i)))
 
     if title is None:
-        title = f"{vd.description}: Price" if title_text == "Standard" else title_text
+        title = f"{vd.description}: Price"
     fig.update_traces(hovertemplate="%{y:,.2f}")
     return _style(fig, title, "Price", width=width, height=height)
 

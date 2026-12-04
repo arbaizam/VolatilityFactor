@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from volatility_factor.data import PRICE_COLUMNS, PricingData
+from volatility_factor._pricing_data import PRICE_COLUMNS, PricingData
 
 _PricePath = str | os.PathLike
 _PriceFiles = _PricePath | Sequence[_PricePath]

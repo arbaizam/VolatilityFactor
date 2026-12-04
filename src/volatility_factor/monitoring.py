@@ -15,7 +15,7 @@ import pandas as pd
 import scipy.stats
 
 from volatility_factor._utils import date_window
-from volatility_factor._var_inputs import VaRFile, factor_thresholds, var_for_factor
+from volatility_factor._var_inputs import VaRFile, VaRThreshold, factor_thresholds, var_for_factor
 from volatility_factor.backtesting import VarBacktest, log_likelihood_test
 from volatility_factor.config import Config, ConfigLike, FactorConfig, GarchShockSettings, get_config
 from volatility_factor.data import DataLike, VarData, get_data
@@ -215,15 +215,17 @@ def drawdown_report(
         "Worst 10-Day Arithmetic Drawdown", "Drawdown Start", "Drawdown End",
     ]
     factors = (
-        ((factor, None) for factor in cfg.factors.values() if ndays in factor.ndays)
+        ((factor.volatility_factor_id, factor.tickers, factor.weights, None)
+         for factor in cfg.factors.values() if ndays in factor.ndays)
         if var_file is None
-        else ((factor, threshold) for factor, _, threshold in factor_thresholds(cfg, var_file, ndays))
+        else ((item.factor_id, item.tickers, item.weights, item.value)
+              for item in factor_thresholds(cfg, var_file, ndays))
     )
     if var_file is not None:
         columns.extend(["VaR", "VaR Exceeded"])
     rows = []
-    for factor, threshold in factors:
-        backtest = VarBacktest(factor.ticker_list, ndays, weights=factor.weight_list, data=data)
+    for factor_id, tickers, weights, threshold in factors:
+        backtest = VarBacktest(tickers, ndays, weights=weights, data=data)
         returns = backtest.nday_log_return
         price_dates = backtest.log_price_matrix.index.sort_values()
         for quarter, (start, end) in quarter_windows.items():
@@ -240,9 +242,9 @@ def drawdown_report(
                 drawdown_end = end_date.strftime("%Y-%m-%d")
 
             row = {
-                "Volatility_Factor_ID": factor.volatility_factor_id,
-                "Tickers": "; ".join(factor.tickers),
-                "Weights": None if factor.weights is None else "; ".join(map(str, factor.weights)),
+                "Volatility_Factor_ID": factor_id,
+                "Tickers": "; ".join(tickers),
+                "Weights": None if weights is None else "; ".join(map(str, weights)),
                 "Quarter": quarter,
                 "Monitoring Start": start,
                 "Monitoring End": end,
@@ -401,33 +403,33 @@ def exception_report(
         if sample_window is None:
             raise ValueError("sample_window is required when calculating monitoring VaR")
         sample_window = date_window(sample_window)
-        inputs = (
-            (factor, horizon, None)
+        thresholds = (
+            VaRThreshold.for_factor(factor, horizon, _monitoring_var(
+                factor.tickers, factor.weights, horizon, sample_window, start_vals,
+                horizon1=horizon1, horizon2=horizon2, nsims=nsims,
+                var_level=var_level, data=data, method=method, config=cfg,
+            ))
             for factor in cfg.factors.values()
             for horizon in dict.fromkeys((1, *factor.ndays))
+            if windows and (selected is None or horizon in selected)
         )
     else:
-        inputs = factor_thresholds(cfg, var_file)
+        thresholds = (
+            threshold for threshold in factor_thresholds(cfg, var_file)
+            if windows and (selected is None or threshold.ndays in selected)
+        )
 
     columns = [
         "Volatility_Factor_ID", "Tickers", "Weights", "NDays", "NDayVaR", "ForecastStart", "ForecastEnd",
         "TotalExceptions", "IndependenceTest", "IndependenceAdjustment", "TotalExceptionsAdjusted",
     ]
     rows = []
-    for factor, horizon, value in inputs:
-        if (selected is not None and horizon not in selected) or not windows:
-            continue
-        if value is None:
-            assert sample_window is not None
-            value = _monitoring_var(
-                factor.tickers, factor.weight_list, horizon, sample_window, start_vals,
-                horizon1=horizon1, horizon2=horizon2, nsims=nsims,
-                var_level=var_level, data=data, method=method, config=cfg,
-            )
+    for threshold in thresholds:
+        horizon = threshold.ndays
         for start, end in windows:
             bt = VarBacktest(
-                factor.tickers, horizon, weights=_factor_weights(factor, use_config_weights),
-                start_date=start, end_date=end, var=value, var_is_log=False, data=data,
+                threshold.tickers, horizon, weights=threshold.weights if use_config_weights else None,
+                start_date=start, end_date=end, var=threshold.value, var_is_log=False, data=data,
             )
             total = bt.exceptions
             decision = None
@@ -436,11 +438,11 @@ def exception_report(
                 decision = log_likelihood_test(bt.break_series, converge_rate=1 - var_level)["Independence"]
                 adjustment = exception_adjustment(total, decision != "RejectNull")
             rows.append({
-                "Volatility_Factor_ID": factor.volatility_factor_id,
-                "Tickers": ", ".join(factor.tickers),
-                "Weights": ", ".join(map(str, factor.weights)) if factor.weights is not None else "1",
+                "Volatility_Factor_ID": threshold.factor_id,
+                "Tickers": ", ".join(threshold.tickers),
+                "Weights": ", ".join(map(str, threshold.weights)) if threshold.weights is not None else "1",
                 "NDays": horizon,
-                "NDayVaR": value,
+                "NDayVaR": threshold.value,
                 "ForecastStart": start,
                 "ForecastEnd": end,
                 "TotalExceptions": total,
@@ -452,9 +454,10 @@ def exception_report(
 
 
 def shortfall_report(
-    tickers: str | Sequence[str],
     window: Window,
     *,
+    factor_id: str | None = None,
+    tickers: str | Sequence[str] | None = None,
     sample_window: Window | None = None,
     weights: Sequence[float] | None = None,
     ndays: int = 10,
@@ -472,10 +475,12 @@ def shortfall_report(
 
     Parameters
     ----------
-    tickers : str or sequence of str
-        A configured factor ID, a ticker or portfolio tickers.
     window : tuple of str
         Inclusive observation dates.
+    factor_id : str, optional
+        ID from ``var_settings``. Required when reading a VaR CSV.
+    tickers : str or sequence of str, optional
+        Raw tickers for an ad hoc calculation. Supply either ``factor_id`` or ``tickers``.
     sample_window : tuple of str, optional
         Inclusive estimation dates. Required when calculating VaR.
     start_vals : sequence, optional
@@ -491,21 +496,19 @@ def shortfall_report(
         Daily arithmetic returns plus VaR, both in decimal units.
     """
     start, end = date_window(window)
+    if (factor_id is None) == (tickers is None):
+        raise ValueError("Supply either factor_id or tickers")
+    if var_file is not None and factor_id is None:
+        raise ValueError("A VaR CSV requires a configured factor_id")
     try:
         cfg = get_config(config)
     except FileNotFoundError:
-        if config is not None:
+        if config is not None or factor_id is not None:
             raise
         cfg = None
     data = get_data(data, cfg)
-    factor = None
-    if cfg is not None:
-        selection = [tickers] if isinstance(tickers, str) else tickers
-        factor_id = tickers if isinstance(tickers, str) and tickers in cfg.factors else None
-        factor_id = factor_id or cfg.find_factor_id(selection)
-        if factor_id is not None:
-            factor = cfg.factor(factor_id)
-    if factor is not None:
+    if factor_id is not None and cfg is not None:
+        factor = cfg.factor(factor_id)
         tickers = factor.tickers
         if weights is None:
             weights = factor.weights
@@ -519,9 +522,7 @@ def shortfall_report(
             var_level=var_level, data=data, method=method, config=cfg,
         )
     else:
-        factor_id = factor.volatility_factor_id if factor is not None else tickers
-        if not isinstance(factor_id, str):
-            raise ValueError("Supply a configured factor ID to select a portfolio's VaR from the CSV")
+        assert factor_id is not None
         value = var_for_factor(var_file, factor_id, ndays)
 
     bt = VarBacktest(

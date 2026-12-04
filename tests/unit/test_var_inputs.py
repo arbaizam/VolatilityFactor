@@ -61,6 +61,8 @@ def test_csv_backtests_and_monitoring_use_explicit_windows(
     )
     assert single.var_pct == 0.15
     assert single.exceptions == 1
+    with pytest.raises(ValueError, match="requires a factor ID"):
+        VarData("A", config=cfg, data=prices).backtest(1, var_file=var_file)
 
     with pytest.raises(ValueError, match="forecast_window is required"):
         vf.run_backtests(var_file=var_file, config=cfg, data=prices)
@@ -83,10 +85,16 @@ def test_csv_backtests_and_monitoring_use_explicit_windows(
     assert drawdown["VaR Exceeded"].tolist() == [True, False]
     assert drawdown.iloc[0]["Worst 10-Day Arithmetic Drawdown"] == pytest.approx(20)
 
-    shortfalls = monitoring.shortfall_report("agency", window, config=cfg, data=prices, var_file=var_file)
+    shortfalls = monitoring.shortfall_report(
+        window, factor_id="agency", config=cfg, data=prices, var_file=var_file,
+    )
     assert shortfalls["A"].min() == pytest.approx(-0.02)
     with pytest.raises(ValueError, match="has no threshold"):
-        monitoring.shortfall_report("agency", window, ndays=2, config=cfg, data=prices, var_file=var_file)
+        monitoring.shortfall_report(
+            window, factor_id="agency", ndays=2, config=cfg, data=prices, var_file=var_file,
+        )
+    with pytest.raises(ValueError, match="requires a configured factor_id"):
+        monitoring.shortfall_report(window, tickers="A", config=cfg, data=prices, var_file=var_file)
 
 
 def test_historical_var_uses_prices_inside_the_estimation_window() -> None:
@@ -112,7 +120,8 @@ def test_historical_var_uses_prices_inside_the_estimation_window() -> None:
     assert report["NDayVaR"].item() == pytest.approx(10)
     assert report["TotalExceptions"].item() == 0
     shortfalls = monitoring.shortfall_report(
-        "agency", observed, sample_window=sample, ndays=2, config=cfg, data=prices, method="historical",
+        observed, factor_id="agency", sample_window=sample, ndays=2,
+        config=cfg, data=prices, method="historical",
     )
     assert shortfalls["A"].iloc[-1] == pytest.approx(0.10)
 

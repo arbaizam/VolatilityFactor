@@ -1,16 +1,34 @@
-"""Read arithmetic VaR thresholds keyed by configured factor and horizon."""
+"""Normalize VaR thresholds for backtesting and monitoring."""
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
 from volatility_factor.config import Config, FactorConfig
+from volatility_factor.results import _melt_arithmetic_var
 
 VaRFile = str | os.PathLike[str]
+
+
+@dataclass(frozen=True)
+class VaRThreshold:
+    """An arithmetic VaR percentage and the portfolio and horizon it applies to."""
+
+    factor_id: str
+    tickers: tuple[str, ...]
+    weights: tuple[float, ...] | None
+    ndays: int
+    value: float
+
+    @classmethod
+    def for_factor(cls, factor: FactorConfig, ndays: int, value: float) -> VaRThreshold:
+        """Attach a configured portfolio and a horizon to an arithmetic VaR."""
+        return cls(factor.volatility_factor_id, factor.tickers, factor.weights, ndays, value)
 
 
 def read_var_file(var_file: VaRFile) -> dict[tuple[str, int], float]:
@@ -54,7 +72,7 @@ def var_for_factor(var_file: VaRFile, factor_id: str, ndays: int) -> float:
 
 def factor_thresholds(
     config: Config, var_file: VaRFile, ndays: int | None = None
-) -> Iterator[tuple[FactorConfig, int, float]]:
+) -> Iterator[VaRThreshold]:
     """Resolve relevant CSV rows to the configured portfolios in file order."""
     factors = config.factors
     for (factor_id, horizon), value in read_var_file(var_file).items():
@@ -62,4 +80,17 @@ def factor_thresholds(
             continue
         if factor_id not in factors:
             raise ValueError(f"VaR CSV ID {factor_id!r} is absent from var_settings")
-        yield factors[factor_id], horizon, value
+        yield VaRThreshold.for_factor(factors[factor_id], horizon, value)
+
+
+def wide_thresholds(results: pd.DataFrame) -> Iterator[tuple[VaRThreshold, tuple[str, str], str, float]]:
+    """Yield each wide result's thresholds with forecast window, method and confidence percent."""
+    for row in _melt_arithmetic_var(results).itertuples(index=False):
+        threshold = VaRThreshold(
+            row.Volatility_Factor_ID, tuple(str(row.Tickers).split(";")),
+            None if row.Weights is None else tuple(map(float, str(row.Weights).split(";"))),
+            int(row.NDays), row.VaR,
+        )
+        window = (pd.to_datetime(row.ForecastStart).strftime("%Y-%m-%d"),
+                  pd.to_datetime(row.ForecastEnd).strftime("%Y-%m-%d"))
+        yield threshold, window, row.Method, int(row.VaRQ.rsplit("_", 1)[-1])

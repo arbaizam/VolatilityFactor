@@ -15,10 +15,10 @@ import scipy.stats
 from scipy.special import xlog1py, xlogy
 
 from volatility_factor._utils import date_window, validate_date
-from volatility_factor._var_inputs import VaRFile, factor_thresholds
+from volatility_factor._var_inputs import VaRFile, factor_thresholds, wide_thresholds
 from volatility_factor.config import ConfigLike, get_config
 from volatility_factor.data import DataLike, VarData, get_data
-from volatility_factor.results import LOG_VAR_COLUMNS, VAR_COLUMNS, VaRMethod
+from volatility_factor.results import VaRMethod
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
@@ -99,7 +99,9 @@ def log_likelihood_test(
     }
 
 
-def _setting(name: str, validator: Callable[[Any, str], Any] | None = None) -> property:
+def _setting(
+    name: str, validator: Callable[[Any, str], Any] | None = None, *, affects_returns: bool = True
+) -> property:
     """A property that validates its value and clears cached backtest results."""
     private = f"_{name}"
 
@@ -112,7 +114,7 @@ def _setting(name: str, validator: Callable[[Any, str], Any] | None = None) -> p
         if validator is not None:
             value = validator(value, name)
         setattr(self, private, value)
-        self._reset_backtest()
+        self._reset_backtest(affects_returns=affects_returns)
 
     return property(getter, setter)
 
@@ -166,20 +168,14 @@ class VarBacktest(VarData):
     >>> bt.backtest_plot().show()
     """
 
-    _BACKTEST_CACHE = (
-        "var_pct",
-        "nday_price_return",
-        "nday_log_return",
-        "break_series",
-        "shortfall_series",
-        "duration",
-    )
+    _THRESHOLD_CACHE = ("var_pct", "break_series", "shortfall_series", "duration")
+    _RETURN_CACHE = ("nday_price_return", "nday_log_return")
 
     start_date = _setting("start_date", _optional_date)
     end_date = _setting("end_date", _optional_date)
     n_liquidation = _setting("n_liquidation")
-    var = _setting("var")
-    var_is_log = _setting("var_is_log")
+    var = _setting("var", affects_returns=False)
+    var_is_log = _setting("var_is_log", affects_returns=False)
     forward_shift = _setting("forward_shift")
 
     def __init__(
@@ -203,9 +199,10 @@ class VarBacktest(VarData):
         self.var_is_log = var_is_log
         self.forward_shift = forward_shift
 
-    def _reset_backtest(self) -> None:
+    def _reset_backtest(self, *, affects_returns: bool) -> None:
         """Clear cached results so they are recomputed with new settings."""
-        for name in self._BACKTEST_CACHE:
+        caches = self._THRESHOLD_CACHE + self._RETURN_CACHE if affects_returns else self._THRESHOLD_CACHE
+        for name in caches:
             self.__dict__.pop(name, None)
 
     # --------------------------------------------------------------- calculations
@@ -292,50 +289,45 @@ class VarBacktest(VarData):
     # ------------------------------------------------------------------- plotting
     def backtest_plot(
         self,
-        title_text: str = "Standard",
         *,
+        show_break_lines: bool = True,
         title: str | None = None,
         width: int | None = None,
         height: int | None = None,
-        **kwargs: Any,
     ) -> go.Figure:
         """See :func:`volatility_factor.plotting.backtest_plot`."""
         from volatility_factor.plotting import backtest_plot
 
-        return backtest_plot(self, title_text=title_text, title=title, width=width, height=height, **kwargs)
+        return backtest_plot(self, show_break_lines=show_break_lines, title=title, width=width, height=height)
 
     def price_change_plot(
         self,
-        title_text: str = "Standard",
-        weighted: bool = True,
         *,
+        weighted: bool = True,
         title: str | None = None,
         width: int | None = None,
         height: int | None = None,
-        **kwargs: Any,
     ) -> go.Figure:
         """See :func:`volatility_factor.plotting.price_change_plot`."""
         from volatility_factor.plotting import price_change_plot
 
-        return price_change_plot(self, title_text=title_text, weighted=weighted,
-                                 title=title, width=width, height=height, **kwargs)
+        return price_change_plot(self, weighted=weighted, title=title, width=width, height=height)
 
     def price_plot(
         self,
-        title_text: str = "Standard",
-        weighted: bool = False,
         *,
+        weighted: bool = False,
         title: str | None = None,
         width: int | None = None,
         height: int | None = None,
-        **kwargs: Any,
     ) -> go.Figure:
         """See :func:`volatility_factor.plotting.price_plot`."""
         from volatility_factor.plotting import price_plot
 
-        return price_plot(self, title_text=title_text, weighted=weighted,
-                          start_date=self.start_date, end_date=self.end_date,
-                          title=title, width=width, height=height, **kwargs)
+        return price_plot(
+            self, weighted=weighted, start_date=self.start_date, end_date=self.end_date,
+            title=title, width=width, height=height,
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -370,11 +362,6 @@ class BacktestRun:
         self.independence.to_excel(
             output_file.parent / f"independence_tests_{output_file.name}.xlsx", index=False
         )
-
-
-def _as_date_str(value: Any) -> str:
-    """Format any date-like value as ``YYYY-MM-DD``."""
-    return pd.to_datetime(value).strftime("%Y-%m-%d")
 
 
 def run_backtests(
@@ -438,9 +425,7 @@ def run_backtests(
         wide = results if isinstance(results, pd.DataFrame) else pd.DataFrame.from_records(results)
         if wide.empty:
             return BacktestRun(detail=pd.DataFrame(), independence=pd.DataFrame())
-        id_vars = [c for c in wide.columns if c not in VAR_COLUMNS and c not in LOG_VAR_COLUMNS]
-        long = pd.melt(wide, id_vars=id_vars, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
-        long["VaRQ"] = long["VaRQ"].str.rsplit("_", n=1).str[-1].astype(int)
+        inputs = wide_thresholds(wide)
     else:
         if results is not None:
             raise ValueError("Supply either results or var_file")
@@ -448,39 +433,28 @@ def run_backtests(
             raise ValueError("var_level must be between 0 and 1")
         if forecast_window is None:
             raise ValueError("forecast_window is required when using a VaR CSV")
-        start, end = date_window(forecast_window)
+        window = date_window(forecast_window)
         config = get_config(config)
-        long = pd.DataFrame.from_records([
-            {
-                "Volatility_Factor_ID": factor.volatility_factor_id,
-                "Tickers": ";".join(factor.tickers),
-                "Weights": None if factor.weights is None else ";".join(map(str, factor.weights)),
-                "ForecastStart": start,
-                "ForecastEnd": end,
-                "Method": "CSV",
-                "NDays": ndays,
-                "VaRQ": 100 * var_level,
-                "VaR": value,
-            }
-            for factor, ndays, value in factor_thresholds(config, var_file)
-        ])
+        published = list(factor_thresholds(config, var_file))
+        inputs = ((threshold, window, "CSV", 100 * var_level) for threshold in published)
     data = get_data(data, config)
 
+    backtests = {}
     bt_frames = []
     ind_dicts = []
-    for row in long.itertuples(index=False):
-        tickers = str(row.Tickers).split(";")
-        weights = None if row.Weights is None else [float(w) for w in str(row.Weights).split(";")]
-        forecast_start = _as_date_str(row.ForecastStart)
-        forecast_end = _as_date_str(row.ForecastEnd)
-        varq = f"{row.VaRQ:g}Q"
-        rate = (100 - row.VaRQ) / 100 if converge_rate is None else converge_rate
-
-        bt = VarBacktest(
-            tickers, int(row.NDays), weights=weights, var=row.VaR,
-            start_date=forecast_start, end_date=forecast_end, var_is_log=False, forward_shift=True,
-            data=data, config=config, volatility_factor_id=row.Volatility_Factor_ID,
-        )
+    for threshold, (forecast_start, forecast_end), method_name, level in inputs:
+        varq = f"{level:g}Q"
+        rate = (100 - level) / 100 if converge_rate is None else converge_rate
+        key = (threshold.factor_id, threshold.tickers, threshold.weights, threshold.ndays,
+               forecast_start, forecast_end)
+        if key not in backtests:
+            backtests[key] = VarBacktest(
+                threshold.tickers, threshold.ndays, weights=threshold.weights,
+                start_date=forecast_start, end_date=forecast_end, var_is_log=False,
+                forward_shift=True, data=data, config=config, volatility_factor_id=threshold.factor_id,
+            )
+        bt = backtests[key]
+        bt.var = threshold.value
 
         df = pd.DataFrame(data=None, index=bt.price_matrix[forecast_start:forecast_end].index)
         if pad_incomplete:
@@ -496,9 +470,9 @@ def run_backtests(
         ind_test = bt.independence_test(converge_rate=rate, alpha=alpha)
         ind_test.update({
             "Volatility_Factor_ID": bt.volatility_factor_id,
-            "ForecastStart": _as_date_str(bt.start_date),
-            "ForecastEnd": _as_date_str(bt.end_date),
-            "Method": row.Method,
+            "ForecastStart": forecast_start,
+            "ForecastEnd": forecast_end,
+            "Method": method_name,
             "NDays": bt.n_liquidation,
             "VaRQ": varq,
         })
@@ -509,9 +483,9 @@ def run_backtests(
 
         df["Date"] = df.index
         df["Volatility_Factor_ID"] = bt.volatility_factor_id
-        df["ForecastStart"] = _as_date_str(bt.start_date)
-        df["ForecastEnd"] = _as_date_str(bt.end_date)
-        df["Method"] = row.Method
+        df["ForecastStart"] = forecast_start
+        df["ForecastEnd"] = forecast_end
+        df["Method"] = method_name
         df["NDays"] = bt.n_liquidation
         df["VaRQ"] = varq
         df["VaR_Pct"] = bt.var_pct

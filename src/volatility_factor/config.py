@@ -13,7 +13,7 @@ the directory that contains the config file, so notebooks work from any folder.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite, sqrt
@@ -272,43 +272,14 @@ class Config:
         KeyError
             if the id is not configured (the message lists the known ids).
         """
+        factors = self.factors
         try:
-            return self.factors[volatility_factor_id]
+            return factors[volatility_factor_id]
         except KeyError:
-            known = ", ".join(self.factors) or "<none>"
+            known = ", ".join(factors) or "<none>"
             raise KeyError(
                 f"Unknown volatility_factor_id {volatility_factor_id!r}. Known ids: {known}"
             ) from None
-
-    def find_factor_id(self, tickers: Sequence[str]) -> str | None:
-        """The factor id configured for exactly these tickers (order matters; the last match wins)."""
-        found = None
-        for vf_id, factor in self.factors.items():
-            if list(factor.tickers) == list(tickers):
-                found = vf_id
-        return found
-
-    def factor_by_description(self, description: str) -> FactorConfig:
-        """Find one factor by its configured description, ignoring case and outer spaces.
-
-        Raises
-        ------
-        KeyError
-            If no configured factor has the description.
-        ValueError
-            If more than one factor has the description.
-        """
-        query = description.strip().casefold()
-        matches = [
-            factor for factor in self.factors.values()
-            if factor.description and factor.description.casefold() == query
-        ]
-        if not matches:
-            raise KeyError(f"Unknown factor description: {description!r}")
-        if len(matches) > 1:
-            ids = ", ".join(factor.volatility_factor_id for factor in matches)
-            raise ValueError(f"Ambiguous factor description {description!r}. Matching IDs: {ids}")
-        return matches[0]
 
     def resolve_path(self, value: str | os.PathLike) -> Path:
         """Resolve a path from the config file.

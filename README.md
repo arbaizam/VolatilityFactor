@@ -145,13 +145,12 @@ var_settings:
     description: ICE BofA 1-3 Year US Agency Index
 ```
 
-Initialize by ticker, factor ID, or configured description. Description matching ignores case
-and surrounding spaces, and the matching description must identify a single factor.
+Use `from_id()` to load a configured factor and its weights. Pass tickers and weights
+directly for an ad hoc analysis. Ad hoc portfolios use vendor labels and have no factor ID.
 
 ```python
-by_ticker = vf.VarData("G1P0")
-by_id = vf.VarData.from_id("G1P0")
-by_description = vf.VarData.from_description("ICE BofA 1-3 Year US Agency Index")
+configured = vf.VarData.from_id("agy_cmo")
+ad_hoc = vf.VarData("CMOS")
 ```
 
 Use `garch_settings` and `var_settings` in the YAML to change simulation settings and factor
@@ -203,20 +202,26 @@ Pass the current CSV as `output_file` to publish the update in place.
 ```
 src/volatility_factor/
   config.py         Config, FactorConfig, GarchSettings; set_config / use_config
-  data.py           PricingData (observation reports and QA), VarData; set_data / use_data
+  data.py           VarData factor prices and returns, plus the public PricingData imports
+  _pricing_data.py  PricingData loading, storage and default source resolution
+  _coverage.py      Vendor-calendar, gap and portfolio coverage calculations
+  pricing.py        Vendor file import and publishing of combined price updates
   garch.py          GarchSim, GarchFit (wraps the full arch result)
-  nonparametric.py  NonParametricVar (circular block bootstrap)
-  backtesting.py    VarBacktest, log_likelihood_test, run_backtests
-  monitoring.py     MonitoringPeriods, F-tests, exception counts, shortfalls
+  _kernels.py       Compiled GARCH simulation kernel
+  nonparametric.py  Historical VaR and circular block bootstrap
   periods.py        create_periods, stress-window selection
-  pipeline.py       run_garch_var, run_circular_bootstrap (config-driven runs)
-  plotting.py       Plotly charts (every function returns a go.Figure)
-  pricing.py        prepare_pricing_update, update_pricing_data
+  pipeline.py       Config-driven model runs and GARCH exports
   results.py        VaRResult, to_long
+  _var_inputs.py    Thresholds from model results and published CSV files
+  backtesting.py    VarBacktest, log_likelihood_test, run_backtests
+  monitoring.py     Quarterly F-tests, drawdowns, exception counts and shortfalls
+  plotting.py       Plotly charts (every function returns a go.Figure)
 notebooks/          pricing refresh, main run, backtesting, monitoring, ACE factors and overview
 configs/            var_config_volfactor.yml
+data/               combined pricing input
+output/             configured destination for model outputs
 docs/               ProjectOverview.html (executed export of the overview notebook)
-tests/              unit tests + exact regression tests against reference outputs
+tests/              unit tests, numerical regression tests and their fixtures
 ```
 
 ### GARCH fits
@@ -248,8 +253,8 @@ vf.VarData.from_id("G6P0[50];G9P0[50]").coverage_report()  # + dates only one co
 ```
 
 Portfolio coverage also flags a lack of consecutive aligned prices. The GARCH batch
-writes its sample-coverage workbook if every model is skipped and raises an error before
-publishing new VaR results.
+records one QA row per failed factor and sample window. If every model is skipped,
+it writes the sample-coverage workbook and raises an error before publishing new VaR results.
 
 ### Backtesting and monitoring
 
@@ -275,7 +280,7 @@ from volatility_factor import monitoring
 window = ("2025-04-01", "2025-06-30")
 backtests = vf.run_backtests(var_file="published_var.csv", forecast_window=window)
 exceptions = monitoring.exception_report([window], var_file="published_var.csv")
-shortfalls = monitoring.shortfall_report("G1P0", window, ndays=10, var_file="published_var.csv")
+shortfalls = monitoring.shortfall_report(window, factor_id="G1P0", ndays=10, var_file="published_var.csv")
 drawdowns = monitoring.drawdown_report({2: window}, var_file="published_var.csv")
 ```
 
@@ -284,7 +289,8 @@ unadjusted counts for one day and includes the independence test and clustering
 adjustment for longer horizons. With a CSV, `drawdown_report()` uses its 10-day
 rows and compares the worst realized arithmetic drawdown to the supplied VaR.
 
-For calculated thresholds, specify the estimation window for monitoring.
+For calculated thresholds, specify the estimation window for monitoring. `shortfall_report()`
+also accepts `tickers=` for an ad hoc calculation.
 Historical VaR uses overlapping observed returns within that window and the
 requested empirical lower-tail quantile. Use `NonParametricVar.historical_var()` for
 one factor or `run_historical_var()` for the configured batch. Batch backtesting also accepts
@@ -298,8 +304,8 @@ historical_backtests = vf.run_backtests(method="historical")
 ```
 
 Plotly charts use the FHLBank Topeka color palette. Negative returns and backtest breaks
-are highlighted in red. All plot methods accept `title`, `width` and `height`.
-Dimensions are in pixels. Omit `width` to let the chart fit its container.
+are highlighted in red. Omit `title` to generate a title from the chart data.
+Set `width` and `height` in pixels, or omit `width` to fit the chart to its container.
 
 ```python
 portfolio = vf.VarData.from_id("G6P0[50];G9P0[50]")
