@@ -60,7 +60,22 @@ def test_batch_and_exports_record_the_exact_initial_state(config: Config, tmp_pa
     run.save(tmp_path / "review")
     excel = pd.read_excel(tmp_path / "review.xlsx")
     parquet = pd.read_parquet(tmp_path / "review.parquet")
+    assert excel.columns.tolist() == [
+        "Volatility_Factor_ID", "Tickers", "Description", "SampleStart", "SampleEnd", "ForecastStart",
+        "ForecastEnd", "BootstrapStart", "BootstrapEnd", "StartingValueStart", "StartingValueEnd",
+        "StartingValueSelectedDate", "StartingValueQ", "StartingValues", "Weights", "ShockType", "Method",
+        "VaRp", "MeanModel", "VolatilityModel", "Horizon1", "Horizon2", "NDays", "Simulations",
+        "ConvergencyCode", "VaR_50", "VaR_75", "VaR_95", "VaR_99",
+    ]
+    assert excel["Description"].tolist() == [cfg.factor(FACTOR).description]
+    assert excel.loc[0, ["StartingValueStart", "StartingValueEnd", "StartingValueSelectedDate"]].tolist() == [
+        date, date, date,
+    ]
     assert excel["StartingValues"].tolist() == [row["StartingValues"]]
+    assert excel.loc[0, ["VaR_50", "VaR_75", "VaR_95", "VaR_99"]].tolist() == [
+        row["VaR_50"], row["VaR_75"], row["VaR_95"], row["VaR_99"],
+    ]
+    pd.testing.assert_frame_equal(parquet, run.long)
     assert parquet["StartingValues"].tolist() == [row["StartingValues"]] * 4
     assert parquet["StartingValueSelectedDate"].tolist() == [pd.Timestamp(date)] * 4
 

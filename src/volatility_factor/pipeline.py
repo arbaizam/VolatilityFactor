@@ -25,7 +25,36 @@ from volatility_factor.config import Config, ConfigLike, FactorConfig, get_confi
 from volatility_factor.data import DataLike, PricingData, get_data
 from volatility_factor.garch import GarchSim
 from volatility_factor.nonparametric import NonParametricVar
-from volatility_factor.results import CONFIDENCE_LEVELS, to_long
+from volatility_factor.results import CONFIDENCE_LEVELS, VAR_COLUMNS, to_long
+
+_GARCH_EXCEL_COLUMNS = [
+    "Volatility_Factor_ID",
+    "Tickers",
+    "Description",
+    "SampleStart",
+    "SampleEnd",
+    "ForecastStart",
+    "ForecastEnd",
+    "BootstrapStart",
+    "BootstrapEnd",
+    "StartingValueStart",
+    "StartingValueEnd",
+    "StartingValueSelectedDate",
+    "StartingValueQ",
+    "StartingValues",
+    "Weights",
+    "ShockType",
+    "Method",
+    "VaRp",
+    "MeanModel",
+    "VolatilityModel",
+    "Horizon1",
+    "Horizon2",
+    "NDays",
+    "Simulations",
+    "ConvergencyCode",
+    *VAR_COLUMNS,
+]
 
 
 def _output_file(output_file: str | os.PathLike | None, config: Config) -> Path:
@@ -42,7 +71,7 @@ class GarchRun:
     Attributes
     ----------
     results : pandas.DataFrame
-        one row per simulated VaR (the wide layout saved to Excel).
+        One row per simulation, with the model results and audit fields.
     qa : pandas.DataFrame
         sample-coverage QA failures (factors skipped for a window).
     config : Config
@@ -63,6 +92,8 @@ class GarchRun:
 
     def save(self, output_file: str | os.PathLike | None = None) -> None:
         """Write the Excel and parquet results and the sample-coverage workbook.
+
+        Excel reports arithmetic VaR and the configured factor description.
 
         Parameters
         ----------
@@ -86,7 +117,12 @@ class GarchRun:
 
             excel_stage = staged / f"{path.name}.xlsx"
             parquet_stage = staged / f"{path.name}.parquet"
-            self.results.to_excel(excel_stage, index=False)
+            descriptions = {
+                factor_id: factor.description for factor_id, factor in self.config.factors.items()
+            }
+            excel = self.results.assign(Description=self.results["Volatility_Factor_ID"].map(descriptions))
+            excel = excel.rename(columns={"StartingValueDate": "StartingValueStart"})
+            excel.reindex(columns=_GARCH_EXCEL_COLUMNS).to_excel(excel_stage, index=False)
             self.long.to_parquet(parquet_stage, compression="snappy")
             excel_stage.replace(path.parent / excel_stage.name)
             parquet_stage.replace(path.parent / parquet_stage.name)

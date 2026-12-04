@@ -391,16 +391,31 @@ def test_plots_return_figures() -> None:
     ]
     garch = GarchSim("CMOS", None, *SAMPLE)
     figs.append(garch.plot_fit())
-    figs.append(garch.simulate(63, 261, 10, "normal", nsims=200).plot_distribution())
+    result = garch.simulate(63, 261, 10, "normal", nsims=200)
+    figs.append(result.plot_distribution())
     for fig in figs:
         assert isinstance(fig, go.Figure) and len(fig.data) >= 1
         assert fig.layout.title.font.color == "#003359"
         assert fig.layout.plot_bgcolor == "#FFFFFF"
+        assert (fig.layout.title.xref, fig.layout.title.xanchor, fig.layout.title.x) == ("paper", "left", 0)
+        assert fig.layout.width is None
     backtest = figs[0]
     assert {t.name.split(" (")[0] for t in backtest.data} >= {"Non-negative return", "Break", "VaR"}
     assert "Backtesting Results" in backtest.layout.title.text
     assert [t.line.color for t in figs[2].data] == ["#003359", "#058AA8"]
     assert [t.line.color for t in figs[5].data] == ["#003359", "#058AA8", "#AAAD00"]
+    assert figs[6].layout.height == 700
+
+    index = VarData("CMOS")
+    for plot in (
+        bt.backtest_plot, bt.price_change_plot, bt.price_plot, index.plot_price,
+        index.plot_rolling_volatility, garch.plot_fit, result.plot_distribution,
+    ):
+        fig = plot(title="Review chart", width=925, height=425)
+        assert (fig.layout.title.text, fig.layout.width, fig.layout.height) == ("Review chart", 925, 425)
+
+    for plot in (bt.backtest_plot, bt.price_change_plot, bt.price_plot, index.plot_price):
+        assert plot(title_text="Saved title").layout.title.text == "Saved title"
 
 
 def test_backtest_plot_loss_colors() -> None:

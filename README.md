@@ -88,10 +88,12 @@ shocks together. For a fixed bootstrap window, replace the three `bootstrap_` se
 above with `bootstrap_window: ["2024-07-01", "2024-12-31"]`. Monitoring uses the
 configured shock settings when it calculates GARCH VaR.
 
-GARCH results and the batch Excel and Parquet exports record the starting window,
-selected date and quantile, bootstrap dates, seed, and applied uplift. Read the JSON
-in `StartingValues` by ticker. Divide the residual or volatility by `return_scale`
-to express it in daily log-return units.
+The GARCH Excel workbook includes the configured factor description, arithmetic VaR,
+bootstrap dates, and the starting-state audit fields. `StartingValueStart` and
+`StartingValueEnd` bound the selection window. `StartingValueSelectedDate` is the
+date used to initialize the simulation. The Parquet export also records the seed and
+applied uplift. Read the JSON in `StartingValues` by ticker. Divide the residual or
+volatility by `return_scale` to express it in daily log-return units.
 
 ```python
 import json
@@ -296,7 +298,13 @@ historical_backtests = vf.run_backtests(method="historical")
 ```
 
 Plotly charts use the FHLBank Topeka color palette. Negative returns and backtest breaks
-are highlighted in red.
+are highlighted in red. All plot methods accept `title`, `width` and `height`.
+Dimensions are in pixels. Omit `width` to let the chart fit its container.
+
+```python
+portfolio = vf.VarData.from_id("G6P0[50];G9P0[50]")
+portfolio.plot_price(title="U.S. agency portfolio prices", width=950, height=500)
+```
 
 ## Tests
 

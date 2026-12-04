@@ -676,8 +676,16 @@ class GarchSim(VarData):
         }
 
     # ------------------------------------------------------------------ plotting
-    def plot_fit(self, ticker: str | None = None, **kwargs: Any) -> go.Figure:
+    def plot_fit(
+        self,
+        ticker: str | None = None,
+        *,
+        title: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        **kwargs: Any,
+    ) -> go.Figure:
         """See :func:`volatility_factor.plotting.garch_fit_plot`."""
         from volatility_factor.plotting import garch_fit_plot
 
-        return garch_fit_plot(self, ticker=ticker, **kwargs)
+        return garch_fit_plot(self, ticker=ticker, title=title, width=width, height=height, **kwargs)

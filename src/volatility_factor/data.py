@@ -400,11 +400,18 @@ class PricingData:
             coverage[ticker] = share.where(counts.index >= first_of[ticker])
         return coverage
 
-    def plot_observation_counts(self, **kwargs: Any) -> go.Figure:
+    def plot_observation_counts(
+        self,
+        *,
+        title: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        **kwargs: Any,
+    ) -> go.Figure:
         """See :func:`volatility_factor.plotting.observation_heatmap`."""
         from volatility_factor.plotting import observation_heatmap
 
-        return observation_heatmap(self, **kwargs)
+        return observation_heatmap(self, title=title, width=width, height=height, **kwargs)
 
     def __len__(self) -> int:
         """Number of price rows."""
@@ -1017,17 +1024,31 @@ class VarData:
         vol = returns.rolling(window=window).std() * np.sqrt(periods_per_year)
         return vol.dropna().rename("AnnualizedVol")
 
-    def plot_rolling_volatility(self, **kwargs: Any) -> go.Figure:
+    def plot_rolling_volatility(
+        self,
+        *,
+        title: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        **kwargs: Any,
+    ) -> go.Figure:
         """See :func:`volatility_factor.plotting.rolling_volatility_plot`."""
         from volatility_factor.plotting import rolling_volatility_plot
 
-        return rolling_volatility_plot(self, **kwargs)
+        return rolling_volatility_plot(self, title=title, width=width, height=height, **kwargs)
 
-    def plot_price(self, **kwargs: Any) -> go.Figure:
+    def plot_price(
+        self,
+        *,
+        title: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        **kwargs: Any,
+    ) -> go.Figure:
         """See :func:`volatility_factor.plotting.price_plot`."""
         from volatility_factor.plotting import price_plot
 
-        return price_plot(self, **kwargs)
+        return price_plot(self, title=title, width=width, height=height, **kwargs)
 
     def __repr__(self) -> str:
         """Class name, tickers and weights."""

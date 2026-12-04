@@ -86,11 +86,18 @@ class VaRResult(Mapping[str, Any]):
         """Log VaR (percent) at ``level``."""
         return self.record[f"LogVaR_{round(level * 100)}"]
 
-    def plot_distribution(self, **kwargs: Any) -> go.Figure:
+    def plot_distribution(
+        self,
+        *,
+        title: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        **kwargs: Any,
+    ) -> go.Figure:
         """See :func:`volatility_factor.plotting.var_distribution_plot`."""
         from volatility_factor.plotting import var_distribution_plot
 
-        return var_distribution_plot(self, **kwargs)
+        return var_distribution_plot(self, title=title, width=width, height=height, **kwargs)
 
     def __repr__(self) -> str:
         """Tickers, method, liquidation days and the 50th and 99th percentile VaR."""

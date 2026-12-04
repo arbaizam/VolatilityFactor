@@ -203,3 +203,6 @@ def test_heatmap(synthetic: PricingData) -> None:
     fig = synthetic.plot_observation_counts(tickers=["A", "B", "C"])
     assert isinstance(fig, go.Figure) and list(fig.data[0].y) == ["A", "B", "C"]
     assert fig.data[0].colorscale == ((0.0, "#003359"), (1.0, "#93B1CC"))
+    assert (fig.layout.title.xref, fig.layout.height) == ("paper", 300)
+    fig = synthetic.plot_observation_counts(title="Pricing coverage", width=900, height=400)
+    assert (fig.layout.title.text, fig.layout.width, fig.layout.height) == ("Pricing coverage", 900, 400)

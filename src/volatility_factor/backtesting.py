@@ -290,28 +290,52 @@ class VarBacktest(VarData):
         return log_likelihood_test(self.break_series, converge_rate=converge_rate, alpha=alpha)
 
     # ------------------------------------------------------------------- plotting
-    def backtest_plot(self, title_text: str = "Standard", **kwargs: Any) -> go.Figure:
+    def backtest_plot(
+        self,
+        title_text: str = "Standard",
+        *,
+        title: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        **kwargs: Any,
+    ) -> go.Figure:
         """See :func:`volatility_factor.plotting.backtest_plot`."""
         from volatility_factor.plotting import backtest_plot
 
-        return backtest_plot(self, title_text=title_text, **kwargs)
+        return backtest_plot(self, title_text=title_text, title=title, width=width, height=height, **kwargs)
 
     def price_change_plot(
-        self, title_text: str = "Standard", weighted: bool = True, **kwargs: Any
+        self,
+        title_text: str = "Standard",
+        weighted: bool = True,
+        *,
+        title: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        **kwargs: Any,
     ) -> go.Figure:
         """See :func:`volatility_factor.plotting.price_change_plot`."""
         from volatility_factor.plotting import price_change_plot
 
-        return price_change_plot(self, title_text=title_text, weighted=weighted, **kwargs)
+        return price_change_plot(self, title_text=title_text, weighted=weighted,
+                                 title=title, width=width, height=height, **kwargs)
 
     def price_plot(
-        self, title_text: str = "Standard", weighted: bool = False, **kwargs: Any
+        self,
+        title_text: str = "Standard",
+        weighted: bool = False,
+        *,
+        title: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        **kwargs: Any,
     ) -> go.Figure:
         """See :func:`volatility_factor.plotting.price_plot`."""
         from volatility_factor.plotting import price_plot
 
         return price_plot(self, title_text=title_text, weighted=weighted,
-                          start_date=self.start_date, end_date=self.end_date, **kwargs)
+                          start_date=self.start_date, end_date=self.end_date,
+                          title=title, width=width, height=height, **kwargs)
 
 
 # --------------------------------------------------------------------------- #

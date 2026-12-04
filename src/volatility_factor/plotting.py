@@ -2,8 +2,7 @@
 
 Examples
 --------
->>> fig = bt.backtest_plot()
->>> fig.update_layout(height=700)
+>>> fig = bt.backtest_plot(title="10-day VaR backtest", width=1000, height=700)
 >>> fig.write_html("backtest.html")
 """
 
@@ -72,6 +71,9 @@ def _style(
     y_format: str | None = None,
     x_range: tuple[Any, Any] | None = None,
     hovermode: str = "x unified",
+    *,
+    width: int | None = None,
+    height: int | None = None,
 ) -> go.Figure:
     """Apply the shared layout: title, axes, grid, legend and hover mode.
 
@@ -89,6 +91,9 @@ def _style(
         ``(start, end)`` for the x-axis; ``None`` values leave that end open.
     hovermode : str
         Plotly hover mode.
+    width, height : int | None
+        Figure dimensions in pixels. By default the width follows the container
+        and the height is 550 pixels.
 
     Returns
     -------
@@ -100,9 +105,10 @@ def _style(
         colorway=SERIES_COLORS,
         paper_bgcolor=COLORS["white"],
         plot_bgcolor=COLORS["white"],
-        title={"text": _wrap_title(title), "x": 0.0, "xanchor": "left",
+        title={"text": _wrap_title(title), "xref": "paper", "x": 0.0, "xanchor": "left",
                "font": {"color": COLORS["primary"]}},
-        height=DEFAULT_HEIGHT,
+        width=width,
+        height=DEFAULT_HEIGHT if height is None else height,
         hovermode=hovermode,
         font={"color": COLORS["text"]},
         hoverlabel={"bgcolor": COLORS["white"], "bordercolor": COLORS["light_blue"]},
@@ -136,12 +142,31 @@ def _line(x: pd.Index, y: pd.Series | np.ndarray, name: str, color: str, **kwarg
 # Backtesting charts
 # --------------------------------------------------------------------------- #
 def backtest_plot(
-    bt: VarBacktest, title_text: str = "Standard", show_break_lines: bool = True
+    bt: VarBacktest,
+    title_text: str = "Standard",
+    show_break_lines: bool = True,
+    *,
+    title: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
 ) -> go.Figure:
     """N-day returns against the VaR threshold.
 
     Light blue = non-negative return, light red = negative return within VaR, red ``x`` =
     break (with a faint vertical guide), dashed navy = VaR.
+
+    Parameters
+    ----------
+    bt : VarBacktest
+        Backtest with the returns and thresholds to display.
+    title_text : str
+        Existing title argument. ``"Standard"`` generates a title from the backtest.
+    show_break_lines : bool
+        Draw a vertical guide at each exception.
+    title : str or None
+        Chart title. Overrides ``title_text`` when supplied.
+    width, height : int or None
+        Figure dimensions in pixels.
     """
     r = bt.nday_price_return
     q = pd.Series(data=-bt.var_pct, index=r.index)
@@ -170,16 +195,39 @@ def backtest_plot(
         for h in breaks.index:
             fig.add_vline(x=h, line={"color": COLORS["break_line"], "width": 1}, layer="below")
 
-    if title_text == "Standard":
-        title_text = f"{bt.description}: {bt.n_liquidation}-Day Backtesting Results"
-    return _style(fig, title_text, f"{bt.n_liquidation}-Day Percent Change", ".2%",
-                  x_range=(bt.start_date, bt.end_date), hovermode="closest")
+    if title is None:
+        title = (
+            f"{bt.description}: {bt.n_liquidation}-Day Backtesting Results"
+            if title_text == "Standard" else title_text
+        )
+    return _style(fig, title, f"{bt.n_liquidation}-Day Percent Change", ".2%",
+                  x_range=(bt.start_date, bt.end_date), hovermode="closest", width=width, height=height)
 
 
 def price_change_plot(
-    bt: VarBacktest, title_text: str = "Standard", weighted: bool = True
+    bt: VarBacktest,
+    title_text: str = "Standard",
+    weighted: bool = True,
+    *,
+    title: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
 ) -> go.Figure:
-    """N-day percentage change: the weighted series, or one line per index."""
+    """N-day percentage change for a portfolio or its constituent indices.
+
+    Parameters
+    ----------
+    bt : VarBacktest
+        Backtest with the price series and date range to display.
+    title_text : str
+        Existing title argument. ``"Standard"`` generates a title from the backtest.
+    weighted : bool
+        Show the weighted series. Otherwise show one line per index.
+    title : str or None
+        Chart title. Overrides ``title_text`` when supplied.
+    width, height : int or None
+        Figure dimensions in pixels.
+    """
     fig = go.Figure()
     if weighted:
         r = bt.nday_price_return
@@ -192,10 +240,13 @@ def price_change_plot(
             fig.add_trace(_line(pct_chg.index, pct_chg[col], col, _series_color(i)))
         fig.update_layout(showlegend=len(pct_chg.columns) > 1)
 
-    if title_text == "Standard":
-        title_text = f"{bt.description}: {bt.n_liquidation}-Day Percentage Change"
+    if title is None:
+        title = (
+            f"{bt.description}: {bt.n_liquidation}-Day Percentage Change"
+            if title_text == "Standard" else title_text
+        )
     fig.update_traces(hovertemplate="%{y:.2%}")
-    return _style(fig, title_text, f"{bt.n_liquidation}-Day Percent Change", ".2%")
+    return _style(fig, title, f"{bt.n_liquidation}-Day Percent Change", ".2%", width=width, height=height)
 
 
 def price_plot(
@@ -204,8 +255,28 @@ def price_plot(
     weighted: bool = False,
     start_date: str | None = None,
     end_date: str | None = None,
+    *,
+    title: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
 ) -> go.Figure:
-    """Index prices: the weighted price, or one line per index."""
+    """Index prices for a portfolio or its constituent indices.
+
+    Parameters
+    ----------
+    vd : VarData
+        Index or portfolio with the prices to display.
+    title_text : str
+        Existing title argument. ``"Standard"`` generates a title from the description.
+    weighted : bool
+        Show the weighted price. Otherwise show one line per index.
+    start_date, end_date : str or None
+        First and last dates to plot.
+    title : str or None
+        Chart title. Overrides ``title_text`` when supplied.
+    width, height : int or None
+        Figure dimensions in pixels.
+    """
     df = vd.price_matrix[start_date:end_date].sort_index().copy()
     fig = go.Figure()
     if weighted:
@@ -219,10 +290,10 @@ def price_plot(
         for i, col in enumerate(df.columns):
             fig.add_trace(_line(df.index, df[col], col, _series_color(i)))
 
-    if title_text == "Standard":
-        title_text = f"{vd.description}: Price"
+    if title is None:
+        title = f"{vd.description}: Price" if title_text == "Standard" else title_text
     fig.update_traces(hovertemplate="%{y:,.2f}")
-    return _style(fig, title_text, "Price")
+    return _style(fig, title, "Price", width=width, height=height)
 
 
 # --------------------------------------------------------------------------- #
@@ -236,11 +307,16 @@ def rolling_volatility_plot(
     start_date: str | None = None,
     end_date: str | None = None,
     title: str | None = None,
+    *,
+    width: int | None = None,
+    height: int | None = None,
 ) -> go.Figure:
     """Rolling annualised realised volatility, with optional period averages.
 
     Parameters
     ----------
+    vd : VarData
+        Index or portfolio with the prices to display.
     window : int
         rolling window in days.
     periods_per_year : int
@@ -253,6 +329,8 @@ def rolling_volatility_plot(
         visible x-axis range.
     title : str | None
         chart title (defaults to the index description).
+    width, height : int or None
+        Figure dimensions in pixels.
     """
     vol = vd.rolling_volatility(window=window, periods_per_year=periods_per_year)
     fig = go.Figure()
@@ -264,16 +342,38 @@ def rolling_volatility_plot(
                             avg_colors[i % len(avg_colors)]))
     fig.update_traces(hovertemplate="%{y:.1%}")
     fig.update_layout(showlegend=bool(averages))
-    title = title or f"{vd.description}: Annualized Volatility - Rolling {window}-Day"
+    if title is None:
+        title = f"{vd.description}: Annualized Volatility - Rolling {window}-Day"
     return _style(fig, title, "Realized Volatility (Annualized)", ".0%",
-                  x_range=(start_date, end_date))
+                  x_range=(start_date, end_date), width=width, height=height)
 
 
-def garch_fit_plot(garch: GarchSim, ticker: str | None = None, annualize: int = 252) -> go.Figure:
+def garch_fit_plot(
+    garch: GarchSim,
+    ticker: str | None = None,
+    annualize: int = 252,
+    *,
+    title: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> go.Figure:
     """Standardized residuals and annualised conditional volatility for one constituent.
 
     Conditional volatility is converted back to return units (divided by ``yscale``)
     before annualising.
+
+    Parameters
+    ----------
+    garch : GarchSim
+        Model with the fitted series to display.
+    ticker : str or None
+        Constituent to display. Defaults to the first ticker.
+    annualize : int
+        Observations per year.
+    title : str or None
+        Chart title. Defaults to the ticker and sample dates.
+    width, height : int or None
+        Figure dimensions in pixels. Defaults to a 700-pixel height.
     """
     ticker = ticker or garch.tickers[0]
     fit = garch.fits[ticker]
@@ -287,16 +387,36 @@ def garch_fit_plot(garch: GarchSim, ticker: str | None = None, annualize: int = 
                         hovertemplate="%{y:.2f}"), row=1, col=1)
     fig.add_trace(_line(cond_vol.index, cond_vol.values, "Conditional vol.", COLORS["primary"],
                         hovertemplate="%{y:.1%}"), row=2, col=1)
-    fig = _style(fig, f"GARCH(1,1) fit: {ticker} ({garch.sample_start} to {garch.sample_end})",
-                 "")
+    if title is None:
+        title = f"GARCH(1,1) fit: {ticker} ({garch.sample_start} to {garch.sample_end})"
+    _style(fig, title, "", width=width, height=700 if height is None else height)
     fig.update_yaxes(title_text="Std. residual", row=1, col=1)
     fig.update_yaxes(title_text="Volatility", tickformat=".0%", row=2, col=1)
-    fig.update_layout(showlegend=False, height=700)
+    fig.update_layout(showlegend=False)
     return fig
 
 
-def var_distribution_plot(result: VaRResult, bins: int = 60) -> go.Figure:
-    """Distribution of per-path n-day VaR, with the reported VaR quantiles marked."""
+def var_distribution_plot(
+    result: VaRResult,
+    bins: int = 60,
+    *,
+    title: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> go.Figure:
+    """Distribution of per-path n-day VaR, with the reported VaR quantiles marked.
+
+    Parameters
+    ----------
+    result : VaRResult
+        Simulation results to display.
+    bins : int
+        Number of histogram bins to request.
+    title : str or None
+        Chart title. Defaults to a summary of the simulation.
+    width, height : int or None
+        Figure dimensions in pixels.
+    """
     per_path = -(np.exp(result.var_by_path / 100) - 1)  # arithmetic, positive = loss
     fig = go.Figure(go.Histogram(
         x=per_path.values, nbinsx=bins, name="Per-path VaR",
@@ -311,10 +431,11 @@ def var_distribution_plot(result: VaRResult, bins: int = 60) -> go.Figure:
         fig.add_annotation(x=value, y=1.0 - 0.07 * (i % 2), xref="x", yref="paper",
                            text=f"VaR {round(level * 100)}: {value:.2%}", showarrow=False,
                            xanchor="left", xshift=4, bgcolor="rgba(255,255,255,0.8)")
-    title = (f"{result['Tickers']} {result['NDays']}-day VaR ({result['Method']}, "
-             f"{result['Simulations']:,} paths)")
+    if title is None:
+        title = (f"{result['Tickers']} {result['NDays']}-day VaR ({result['Method']}, "
+                 f"{result['Simulations']:,} paths)")
     fig.update_layout(showlegend=False, bargap=0)
-    return _style(fig, title, "Paths", hovermode="closest").update_xaxes(
+    return _style(fig, title, "Paths", hovermode="closest", width=width, height=height).update_xaxes(
         title_text="Per-path VaR", tickformat=".1%"
     )
 
@@ -330,6 +451,9 @@ def observation_heatmap(
     end: str | None = None,
     normalize: bool = True,
     title: str | None = None,
+    *,
+    width: int | None = None,
+    height: int | None = None,
 ) -> go.Figure:
     """Heatmap of price observations by index and period, to spot incomplete pricing.
 
@@ -349,6 +473,8 @@ def observation_heatmap(
         before an index's first price.
     title : str | None
         chart title.
+    width, height : int or None
+        Figure dimensions in pixels. The default height depends on ticker count.
 
     Returns
     -------
@@ -371,8 +497,11 @@ def observation_heatmap(
         colorscale=[[0.0, COLORS["primary"]], [1.0, COLORS["light_blue"]]], colorbar=colorbar,
         hovertemplate=hover, xgap=1, ygap=1,
     ))
-    fig = _style(fig, title or "Price observations by index", "", hovermode="closest")
+    if title is None:
+        title = "Price observations by index"
+    if height is None:
+        height = max(300, 22 * len(z.index) + 160)
+    _style(fig, title, "", hovermode="closest", width=width, height=height)
     fig.update_yaxes(autorange="reversed", showgrid=False, type="category")
     fig.update_xaxes(showgrid=False)
-    fig.update_layout(height=max(300, 22 * len(z.index) + 160))
     return fig
