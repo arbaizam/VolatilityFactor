@@ -1,6 +1,32 @@
 # VolatilityFactor backlog
 
-## Implemented
+## Implemented in this update
+
+### Apply GARCH sample coverage QA to circular bootstrap
+
+Share the GARCH sample coverage check with CBS. Use the same per-factor logging and QA report, and skip factors that fail the check. Save QA to the configured path before exporting VaR. If every factor fails, save the QA report and stop before writing VaR files.
+
+### Expand the Project Overview notebook
+
+- Cover GARCH, circular bootstrap, and historical VaR, including single-factor analysis and named batch runs.
+- Show every supported model-parameter combination in the overview. Use a matrix to show which settings can be combined, with the defaults and valid ranges for each parameter. Include worked examples for the supported configurations.
+- Move the ad hoc recipes from Markdown blocks in the workflow notebooks to executable code cells in Project Overview. Link to the relocated examples from the workflow notebooks.
+- Walk through index pricing updates from vendor inputs and holiday filtering through QA, review, and publish. Show how batch VaR outputs feed backtesting and monitoring.
+- Regenerate the Project Overview HTML from the expanded notebook.
+
+### Put notebook imports in a standalone cell
+
+- Give each notebook a dedicated imports cell. Put config and data paths and run settings in a separate cell.
+- Try the regular `volatility_factor` import first. Fall back only when Python reports that `volatility_factor` itself is missing. Search upward from the working directory for a checkout, print the resolved `src` path being added to `sys.path`, then retry.
+- Let dependency and initialization errors surface directly. If the checkout is unavailable, show how to install the package into the active kernel.
+
+### Undo GARCH fitting scales for reporting and portfolio ranking
+
+- Report residuals and conditional volatility in daily log-return units in `StartingValues`. Use explicit names such as `residual_log_return` and `volatility_log_return` and retain `return_scale` as audit metadata.
+- Divide each ticker's forecast volatility by its own fitting scale before combining it with the other constituents to rank portfolio starting dates.
+- Keep fitted-scale values for the simulation recurrence and leave standardized residuals unitless. Update the exported-field documentation and Project Overview examples to use the converted values directly.
+
+## Previously implemented
 
 ### Support named GARCH and circular bootstrap runs
 

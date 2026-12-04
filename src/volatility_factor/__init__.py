@@ -17,6 +17,7 @@ from volatility_factor.periods import (
     get_stress_range_single,
 )
 from volatility_factor.pipeline import (
+    BootstrapRun,
     GarchRun,
     run_circular_bootstrap,
     run_garch_var,
@@ -29,6 +30,7 @@ __version__ = "1.0.0"
 
 __all__ = [
     "BacktestRun",
+    "BootstrapRun",
     "Factor",
     "GarchFit",
     "GarchRun",

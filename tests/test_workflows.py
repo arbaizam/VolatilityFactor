@@ -3,12 +3,41 @@
 from importlib.resources import files
 from pathlib import Path
 
+import pandas as pd
 import pytest
 import yaml
 
 import volatility_factor as vf
 from volatility_factor import monitoring
 from volatility_factor.yaml_parser import load_run
+
+
+def test_batch_models_report_the_same_coverage_failures(
+    pricing: vf.PricingData, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Both models skip an index that starts late and a portfolio with a missing constituent."""
+    prices = pricing.rows(["CMOS"])
+    late = prices.loc[prices["Date"] >= "2016-02-01"].assign(Ticker="LATE")
+    data = pd.concat([prices, late], ignore_index=True)
+    factors = {
+        "covered": vf.Factor(("CMOS",), (10,)),
+        "late": vf.Factor(("LATE",), (10,)),
+        "missing": vf.Factor(("CMOS", "ABSENT"), (10,)),
+    }
+    args = {
+        "data": data, "sample_window": ("2016-01-01", "2024-12-31"),
+        "forecast_window": ("2025-04-01", "2026-03-31"),
+    }
+    garch = vf.run_garch_var(
+        factors, **args, horizon1=3, horizon2=10, nsims=25,
+        start_point_window=("2024-01-01", "2024-12-31"), start_point_quantile=0.5,
+    )
+    garch_log = capsys.readouterr().out
+    cbs = vf.run_circular_bootstrap(factors, **args, nboot=25)
+    assert capsys.readouterr().out == garch_log
+    assert set(cbs.qa["Volatility_Factor_ID"]) == {"late", "missing"}
+    assert cbs.results["Volatility_Factor_ID"].tolist() == ["covered"]
+    pd.testing.assert_frame_equal(cbs.qa, garch.qa)
 
 
 @pytest.mark.parametrize(("run_id", "confidence"), [("garch_2024", 0.95), ("cbs_2024", 0.99)])
@@ -32,10 +61,13 @@ def test_named_run_feeds_saved_var_to_reports(tmp_path: Path, run_id: str, confi
         **case.model_args,
     }
     if case.model == "garch":
-        thresholds = vf.run_garch_var(case.factors, **args, verbose=False).long
+        result = vf.run_garch_var(case.factors, **args, verbose=False)
+        thresholds = result.long
     else:
-        thresholds = vf.run_circular_bootstrap(case.factors, **args)
+        result = vf.run_circular_bootstrap(case.factors, **args, verbose=False)
+        thresholds = result.results
 
+    assert result.qa.empty
     path = vf.save_results(thresholds, case.outputs["var"])
     backtest = vf.run_backtests(path, data=case.pricing_data)
     exceptions = monitoring.exception_report(

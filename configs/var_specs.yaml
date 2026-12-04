@@ -57,3 +57,4 @@ runs:
     outputs:
       excel: ../output/cbb_2024-12-31.xlsx
       var: ../output/cbb_2024-12-31.parquet
+      qa: ../output/QA1_cbb_2024-12-31.xlsx

@@ -494,7 +494,7 @@ class GarchSim(VarData):
         ]
         scores = forecasts[0]
         if not self.single_index:
-            sigmas = np.sqrt(np.column_stack(forecasts))
+            sigmas = np.sqrt(np.column_stack(forecasts)) / np.asarray(self.yscale)
             rho = self.std_residuals.corr().values
             portfolio_sigmas = []
             for sigma in sigmas:
@@ -657,7 +657,11 @@ class GarchSim(VarData):
         # Keep full precision and a consistent cell format across Excel and Parquet.
         fitted_state = zip(self.tickers, residuals, sigmas, self.yscale, strict=True)
         starting_values = {
-            ticker: {"residual": float(residual), "volatility": float(sigma), "return_scale": scale}
+            ticker: {
+                "residual_log_return": float(residual) / scale,
+                "volatility_log_return": float(sigma) / scale,
+                "return_scale": scale,
+            }
             for ticker, residual, sigma, scale in fitted_state
         }
         record.update({

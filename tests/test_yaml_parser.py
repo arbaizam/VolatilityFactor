@@ -121,7 +121,7 @@ def test_packaged_example_and_standalone_bootstrap() -> None:
         del bootstrap["period_settings"]["forecast_months"], bootstrap["period_settings"]["forecast_lag"]
         case = load_run(example, run_id="boot_only", yaml_text=yaml.safe_dump(settings))
         assert case.forecast_window is None
-        assert list(case.outputs) == ["excel"]
+        assert set(case.outputs) == {"excel", "qa"}
 
 
 def test_pricing_refresh_inputs() -> None:

@@ -245,9 +245,8 @@ def load_runs(path: str | Path, *, yaml_text: str | None = None) -> dict[str, Ru
             raise ValueError(f"Run ID {run_id!r} has leading or trailing whitespace")
         run = _mapping(record, run_id, required=("model", "period_settings", "settings", "outputs"))
         model = run["model"]
-        formats = {"excel": (".xlsx",), "var": (".csv", ".parquet")}
+        formats = {"excel": (".xlsx",), "var": (".csv", ".parquet"), "qa": (".xlsx",)}
         if model == "garch":
-            formats["qa"] = (".xlsx",)
             outputs = _outputs(path.parent, run["outputs"], formats, protected)
             sample, forecast = _periods(run["period_settings"], with_forecast=True)
             args = _garch_args(run["settings"], sample)

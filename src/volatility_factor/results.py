@@ -62,8 +62,8 @@ class VaRResult(Mapping[str, Any]):
     ----------
     record : dict[str, Any]
         Simulation settings, VaR and audit fields. ``StartingValues`` is JSON
-        keyed by ticker, with the residual and volatility on the fitted return
-        scale and the scale used for each ticker.
+        keyed by ticker, with the residual and volatility in daily log-return
+        units and the scale used for fitting each ticker.
     sim_paths : numpy.ndarray
         ``(nsims, horizon)`` simulated one-day log returns (portfolio level).
     nday_returns : pandas.DataFrame
@@ -129,9 +129,10 @@ class VaRResult(Mapping[str, Any]):
 
 
 def to_long(results: pd.DataFrame | list[Mapping[str, Any]]) -> pd.DataFrame:
-    """Melt wide GARCH results to one row per VaR quantile (the saved ``.parquet`` layout).
+    """Melt wide results to one row per VaR quantile for CSV and Parquet.
 
-    ``LogVaR_99`` is kept as an id column; the other ``LogVaR_*`` columns are dropped.
+    When present, log VaR is paired with arithmetic VaR at the same quantile.
+    ``LogVaR_99`` is also kept as metadata for existing readers.
     """
     df = pd.DataFrame.from_records(results) if not isinstance(results, pd.DataFrame) else results
     if df.columns.empty:
@@ -141,6 +142,9 @@ def to_long(results: pd.DataFrame | list[Mapping[str, Any]]) -> pd.DataFrame:
     df[date_cols] = df[date_cols].replace("None", None).apply(pd.to_datetime)
     excluded = [*VAR_COLUMNS, *LOG_VAR_COLUMNS[:-1]]
     id_cols = [column for column in df.columns if column not in excluded]
-    df = df.melt(id_vars=id_cols, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
-    df["VaRQ"] = df["VaRQ"].str[-2:] + "Q"
-    return df
+    long = df.melt(id_vars=id_cols, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
+    long["VaRQ"] = long["VaRQ"].str[-2:] + "Q"
+    if any(column in df.columns for column in LOG_VAR_COLUMNS):
+        log_values = df.reindex(columns=LOG_VAR_COLUMNS).melt(value_name="LogVaR")
+        long["LogVaR"] = log_values["LogVaR"]
+    return long

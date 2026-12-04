@@ -14,6 +14,7 @@ from arch import arch_model
 import volatility_factor as vf
 from volatility_factor import (
     Factor,
+    GarchFit,
     GarchShockSettings,
     GarchSim,
     PricingData,
@@ -28,6 +29,40 @@ SAMPLE = ("2016-01-01", "2024-12-31")
 TICKERS = ("G6P0", "G9P0")
 WEIGHTS = (0.5, 0.5)
 FACTOR = "G6P0[50];G9P0[50]"
+
+
+def test_portfolio_starting_state_uses_forecasts_in_the_same_units(pricing: PricingData) -> None:
+    """Compare a mixed-scale portfolio's selected state with its return-unit volatility ranking."""
+    weights = (0.35, 0.65)
+    scales = (1000, 10000)
+    start, end, quantile = "2024-01-02", "2024-12-31", 0.95
+    model = GarchSim(TICKERS, weights, *SAMPLE, data=pricing)
+    fits = {}
+    for ticker, scale in zip(TICKERS, scales, strict=True):
+        fit = arch_model(model.training_data[ticker] * scale, mean="Zero", rescale=False).fit(
+            disp="off", show_warning=False,
+        )
+        fits[ticker] = GarchFit(ticker, fit, scale, ((scale, fit.convergence_flag),))
+    model.fits = fits
+    first, second = fits.values()
+    first_forecast, second_forecast = (
+        np.sqrt(fit.result.forecast(horizon=1, start=start).variance.iloc[:, 0].loc[:end]) / fit.yscale
+        for fit in (first, second)
+    )
+    left, right = weights[0] * first_forecast, weights[1] * second_forecast
+    correlation = first.result.std_resid.corr(second.result.std_resid)
+    vol = np.sqrt(left**2 + right**2 + 2 * correlation * left * right)
+    rank = math.ceil(quantile * (len(vol) - 1))
+    date = vol.index[np.flatnonzero(vol.to_numpy() == sorted(vol)[rank])[0]]
+
+    result = model.simulate(3, 12, 10, "normal", nsims=20, start_vals=(start, end, quantile))
+    assert result["StartingValueSelectedDate"] == date.strftime("%Y-%m-%d")
+    audit = json.loads(result["StartingValues"])
+    for ticker, fit in fits.items():
+        assert audit[ticker]["residual_log_return"] == pytest.approx(fit.result.resid.loc[date] / fit.yscale)
+        assert audit[ticker]["volatility_log_return"] == pytest.approx(
+            fit.result.conditional_volatility.loc[date] / fit.yscale,
+        )
 
 
 def test_garch_updates_variance_and_residual_on_each_day() -> None:
@@ -154,15 +189,17 @@ def test_batch_and_exports_record_the_exact_initial_state(
     assert list(values) == list(TICKERS)
     for i, ticker in enumerate(TICKERS):
         assert values[ticker] == {
-            "residual": fitted.residuals.at[date, ticker],
-            "volatility": fitted.conditional_vol.at[date, ticker],
+            "residual_log_return": fitted.residuals.at[date, ticker] / fitted.yscale[i],
+            "volatility_log_return": fitted.conditional_vol.at[date, ticker] / fitted.yscale[i],
             "return_scale": fitted.yscale[i],
         }
 
     save_results(run.excel, tmp_path / "review.xlsx")
     save_results(run.long, tmp_path / "review.parquet")
+    save_results(run.long, tmp_path / "review.csv")
     excel = pd.read_excel(tmp_path / "review.xlsx")
     parquet = pd.read_parquet(tmp_path / "review.parquet")
+    csv = pd.read_csv(tmp_path / "review.csv")
     assert excel["Description"].tolist() == [factors[FACTOR].description]
     assert excel.loc[0, ["StartingValueStart", "StartingValueEnd", "StartingValueSelectedDate"]].tolist() == [
         date, date, date,
@@ -171,7 +208,14 @@ def test_batch_and_exports_record_the_exact_initial_state(
     assert excel.loc[0, ["VaR_50", "VaR_75", "VaR_95", "VaR_99"]].tolist() == [
         row["VaR_50"], row["VaR_75"], row["VaR_95"], row["VaR_99"],
     ]
-    assert set(parquet["VaRQ"]) == {"50Q", "75Q", "95Q", "99Q"}
+    long_exports = (parquet.set_index("VaRQ"), csv.set_index("VaRQ"))
+    for quantile in (50, 75, 95, 99):
+        log_var = row[f"LogVaR_{quantile}"]
+        assert excel.at[0, f"LogVaR_{quantile}"] == pytest.approx(log_var)
+        for exported in long_exports:
+            saved = exported.loc[f"{quantile}Q"]
+            assert saved["VaR"] == pytest.approx(row[f"VaR_{quantile}"])
+            assert saved["LogVaR"] == pytest.approx(log_var)
     assert parquet["StartingValues"].tolist() == [row["StartingValues"]] * 4
     assert parquet["StartingValueSelectedDate"].tolist() == [pd.Timestamp(date)] * 4
 

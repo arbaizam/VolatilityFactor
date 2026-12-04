@@ -146,3 +146,4 @@ runs:
     outputs:
       excel: output/cbs_2024.xlsx
       var: output/cbs_2024.csv
+      qa: output/cbs_2024_qa.xlsx

@@ -1,14 +1,7 @@
 # volatility-factor
 
 GARCH(1,1) simulation, Historical VaR, and circular block bootstrap VaR for volatility factors, with
-backtesting (Kupiec / Christoffersen) and quarterly performance monitoring. Charts use Plotly.
-
-## Install
-
-```bash
-pip install -e ".[dev]"      # from a clone, for development
-pip install volatility-factor  # once published
-```
+backtesting (Kupiec / Christoffersen) and quarterly performance monitoring.
 
 Use Python 3.10–3.13. The package pins the numerical dependencies for reproducible analyses.
 
@@ -21,8 +14,14 @@ paths. The notebook runs every ID by default. Set `RUN_IDS` to run a subset.
 
 `volatility_factor.yaml_parser.load_runs(path)` validates the whole file and returns a mapping
 by ID. Use `load_run(path, run_id=...)` for one ID. Both functions accept `yaml_text` for ad hoc
-changes, and paths are relative to the YAML file. GARCH always names a CSV or Parquet VaR output
-under `outputs.var`. Circular bootstrap can omit that output and the forecast settings for an Excel-only run.
+changes, and paths are relative to the YAML file. GARCH and circular bootstrap both write
+sample-coverage QA to `outputs.qa` before the notebook saves VaR. GARCH requires a CSV or Parquet
+VaR output under `outputs.var`. Circular bootstrap can omit that output and the forecast settings
+for Excel-only results.
+
+[Project Overview](docs/ProjectOverview.html) walks through the model options, named runs,
+pricing updates, and reporting. Run its [source notebook](notebooks/ProjectOverview.ipynb) to
+execute the ad hoc examples.
 
 The installed package includes an example. Copy it to a working directory and point
 `pricing_data` to your pricing file.
@@ -117,12 +116,14 @@ GARCH ranks starting states by their one-day variance forecast for an index or o
 volatility forecast for a portfolio. Direct simulations accept `start_vals=(start, end, quantile)`
 or `(start, quantile)` to rank through the sample end. Omitting it uses the final fitted state.
 
-The GARCH Excel workbook includes the configured factor description, arithmetic VaR,
-bootstrap dates, and the starting-state audit fields. `StartingValueStart` and
-`StartingValueEnd` bound the selection window. `StartingValueSelectedDate` is the
+The GARCH Excel workbook includes arithmetic and log VaR at the 50th, 75th, 95th, and 99th
+percentiles, along with factor descriptions, bootstrap dates, and starting-state audit fields.
+`StartingValueStart` and `StartingValueEnd` bound the selection window. `StartingValueSelectedDate` is the
 date used to initialize the simulation. The Parquet export also records the seed and
-applied uplift. Read the JSON in `StartingValues` by ticker. Divide the residual or
-volatility by `return_scale` to express it in daily log-return units.
+applied uplift. Read the JSON in `StartingValues` by ticker. The fields `residual_log_return`
+and `volatility_log_return` are in daily log-return units. `return_scale` records the fitting
+scale. For a portfolio, the model restores each constituent's forecast volatility to daily
+log-return units before applying portfolio weights to rank starting dates.
 
 ```python
 import json
@@ -130,13 +131,8 @@ import json
 row = run.results.iloc[0]
 starting_values = json.loads(row["StartingValues"])
 for ticker, state in starting_values.items():
-    print(ticker, row["StartingValueSelectedDate"], state["volatility"] / state["return_scale"])
+    print(ticker, row["StartingValueSelectedDate"], state["volatility_log_return"])
 ```
-
-See section 4 and appendices A and B for the dated model specification. The
-[original PDF](docs/GARCH%20Simulation%20-%20Technical%20Documentation%20-%202024-03-06.pdf)
-and its [Word transcription](docs/GARCH%20Simulation%20-%20Technical%20Documentation%20-%202024-03-06.docx)
-document the methodology underlying the package defaults.
 
 ### Refresh pricing data
 
@@ -216,9 +212,10 @@ data.plot_observation_counts(freq="YE")   # coverage heatmap by index and year
 vf.VarData.from_id("G6P0[50];G9P0[50]", factors=factors, data=data).coverage_report()  # + dates only one constituent has
 ```
 
-Portfolio coverage also flags a lack of consecutive aligned prices. The GARCH batch
-records one QA row per failed factor and sample window. If every model is skipped,
-the main notebook writes sample-coverage QA and stops before publishing VaR results.
+Portfolio coverage also flags a lack of consecutive aligned prices. Both batch models
+log and record one QA row per failed factor and sample window. For CBS, read the tables
+from `BootstrapRun.results` and `BootstrapRun.qa`. If every factor fails, the main notebook
+writes sample-coverage QA and stops before publishing VaR results.
 
 ### Backtesting and monitoring
 
@@ -227,6 +224,7 @@ The [backtesting notebook](notebooks/backtesting.ipynb) and
 Each row supplies one threshold and its portfolio. Separate tickers and weights with semicolons.
 An empty `Weights` field gives equal weights. Use `95Q` for 95% confidence and arithmetic
 percent for `VaR`, so `3.50` means a 3.50% loss threshold.
+GARCH exports also include `LogVaR` in log percent for the confidence on each row.
 
 ```csv
 Volatility_Factor_ID,Tickers,Weights,NDays,ForecastStart,ForecastEnd,Method,VaRQ,VaR
