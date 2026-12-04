@@ -1,16 +1,10 @@
 trigger: none
 pr: none
 
-parameters:
-- name: agentPool
-  displayName: Linux agent pool
-  type: string
-
+# Set the Linux pool in the pipeline's Default agent pool for YAML setting.
 jobs:
 - job: BuildWheel
   displayName: Build wheel
-  pool:
-    name: ${{ parameters.agentPool }}
   steps:
   - checkout: self
     clean: true
