@@ -120,28 +120,27 @@ class VarData:
 
     @tickers.setter
     def tickers(self, value: str | Sequence[str]) -> None:
-        """Set the tickers (a string, list or tuple) and clear cached values.
-
-        Weights must be set again afterwards.
+        """Set tickers and reset weights to equal weighting.
 
         Raises
         ------
         ValueError
             for any other type.
         """
-        if isinstance(value, tuple):
-            tickers = list(value)
-        elif isinstance(value, str):
+        if isinstance(value, str):
             tickers = [value]
-        elif isinstance(value, list):
-            tickers = value
+        elif isinstance(value, (list, tuple)):
+            tickers = list(value)
         else:
             raise ValueError(
                 f"{value} is of object type {type(value)}.  Valid types include: str, tuple, or list"
             )
+        if not tickers or not all(isinstance(ticker, str) and ticker.strip() for ticker in tickers):
+            raise ValueError("Supply one or more nonempty ticker strings")
+        if len(set(tickers)) != len(tickers):
+            raise ValueError("Ticker symbols must be distinct")
         self._tickers = tickers
-        self._weights = None  # invalidate; re-set via the weights setter
-        clear_cached_properties(self)
+        self.weights = None
 
     @property
     def weights(self) -> np.ndarray:
@@ -256,23 +255,19 @@ class VarData:
         """One-day percentage change."""
         return (self.price_matrix.diff() / self.price_matrix.shift(1)).dropna()
 
+    def _weighted(self, frame: pd.DataFrame, name: str) -> pd.DataFrame:
+        """Combine a matrix in ticker order using the portfolio weights."""
+        return frame.dot(np.atleast_1d(self.weights)).to_frame(name)
+
     @cached_property
     def wtd_price_return(self) -> pd.DataFrame:
         """Weighted one-day percentage change."""
-        return pd.DataFrame(
-            data=np.dot(self.price_return_matrix, self.weights),
-            columns=["Wtd_Price_Return"],
-            index=self.price_return_matrix.index,
-        )
+        return self._weighted(self.price_return_matrix, "Wtd_Price_Return")
 
     @cached_property
     def wtd_price(self) -> pd.DataFrame:
         """Weighted price."""
-        return pd.DataFrame(
-            data=np.dot(self.price_matrix, self.weights),
-            columns=["Wtd_Price"],
-            index=self.price_matrix.index,
-        )
+        return self._weighted(self.price_matrix, "Wtd_Price")
 
     @cached_property
     def log_price_matrix(self) -> pd.DataFrame:
@@ -287,11 +282,7 @@ class VarData:
     @cached_property
     def wtd_log_return(self) -> pd.DataFrame:
         """Weighted one-day log return."""
-        return pd.DataFrame(
-            data=np.dot(self.log_return_matrix, self.weights),
-            columns=["Wtd_Log_Return"],
-            index=self.log_return_matrix.index,
-        )
+        return self._weighted(self.log_return_matrix, "Wtd_Log_Return")
 
     # ------------------------------------------------------------ descriptions
     @cached_property

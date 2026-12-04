@@ -622,7 +622,12 @@ class GarchSim(VarData):
         VaRResult
             VaR and a record of the fitted starting values and applied shock settings.
         """
-        horizon = horizon1 + horizon2
+        if horizon1 < 0 or not 1 <= ndays <= horizon2 or nsims < 1:
+            raise ValueError(
+                "Simulation requires a nonnegative lag, a forecast covering ndays, and nsims >= 1"
+            )
+        if not 0 < var_p < 1:
+            raise ValueError("var_p must be between 0 and 1")
         shocks = self._shocks(
             shock_type, horizon1, horizon2, nsims, bootstrap_start, bootstrap_end,
             shock_uplift_days, shock_uplift_multiplier,
@@ -631,24 +636,13 @@ class GarchSim(VarData):
         selected, residuals, sigmas = self._initial_state(selection)
 
         if self.single_index:
-            coefs = np.array(self.coefficients[0]).squeeze()
-            mean = np.array(self.constant_mean[0])
-            ysims, _, _ = nday_price_sim(horizon=horizon, shocks=shocks, coefs=coefs, mean=mean,
-                                         resid_start=residuals[0], sigma_start=sigmas[0],
-                                         nsims=nsims)
-            sim_paths = ysims / self.yscale[0]
-        else:
-            ysims = np.empty_like(shocks)
-            for i in range(len(self.tickers)):
-                coefs = np.array(self.coefficients[i]).squeeze()
-                mean = np.array(self.constant_mean[i])
-                ysims[:, :, i] = nday_price_sim(
-                    horizon=horizon, shocks=shocks[:, :, i], coefs=coefs, mean=mean,
-                    resid_start=residuals[i], sigma_start=sigmas[i], nsims=nsims,
-                )[0] / self.yscale[i]
-            sim_paths = np.empty(shape=(nsims, horizon))
-            for i in range(nsims):
-                sim_paths[i, :] = ysims[i, :, :].dot(self.weights)
+            shocks = shocks[:, :, None]
+        sim_paths = np.zeros(shocks.shape[:2])
+        for i, (coefs, mean, scale, weight) in enumerate(zip(
+            self.coefficients, self.constant_mean, self.yscale, np.atleast_1d(self.weights), strict=True,
+        )):
+            returns = nday_price_sim(shocks[:, :, i], np.asarray(coefs), mean, residuals[i], sigmas[i])
+            sim_paths += (returns / scale) * weight
         self.sim_paths = sim_paths
 
         sim_paths_sub = sim_paths[:, horizon1:]

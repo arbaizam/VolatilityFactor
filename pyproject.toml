@@ -24,6 +24,7 @@ dependencies = [
     "pandas==2.2.3",
     "plotly>=5.18",
     "pyarrow>=14",
+    "pyyaml>=6",
     "scipy==1.15.1",
     "statsmodels==0.14.4",
 ]
@@ -35,7 +36,6 @@ dev = [
     "nbclient>=0.10",
     "nbconvert>=7.16",
     "pytest>=8.0",
-    "pyyaml>=6",
     "ruff>=0.5",
 ]
 
@@ -43,14 +43,10 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-volatility_factor = ["py.typed"]
+volatility_factor = ["py.typed", "examples/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["notebooks"]
-markers = [
-    "regression: checks numerical results against reference fixtures",
-]
 filterwarnings = [
     "error::FutureWarning:volatility_factor.*",
 ]

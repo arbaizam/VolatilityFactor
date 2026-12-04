@@ -1,4 +1,4 @@
-"""Strict YAML inputs for the notebooks. Model code receives only explicit arguments."""
+"""Load and validate explicit VaR and pricing-refresh specifications."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from volatility_factor import Factor, GarchShockSettings, create_periods
+from volatility_factor.data import Factor
+from volatility_factor.garch import GarchShockSettings
+from volatility_factor.periods import create_periods
 
 Window = tuple[str, str]
 
@@ -35,6 +37,7 @@ class _UniqueKeys(yaml.SafeLoader):
 class RunInputs:
     """Validated inputs and explicitly named files for one notebook model run."""
 
+    run_id: str
     model: str
     pricing_data: Path
     factors: dict[str, Factor]
@@ -125,11 +128,18 @@ def _path(base: Path, value: Any, name: str, suffixes: tuple[str, ...]) -> Path:
 
 
 def _outputs(
-    base: Path, value: Any, formats: dict[str, str], protected: tuple[Path, ...]
+    base: Path,
+    value: Any,
+    formats: dict[str, tuple[str, ...]],
+    protected: set[Path],
+    *,
+    optional: tuple[str, ...] = (),
 ) -> dict[str, Path]:
-    settings = _mapping(value, "outputs", required=tuple(formats))
+    settings = _mapping(
+        value, "outputs", required=tuple(key for key in formats if key not in optional), optional=optional,
+    )
     outputs = {
-        key: _path(base, settings[key], f"outputs.{key}", (suffix,)) for key, suffix in formats.items()
+        key: _path(base, name, f"outputs.{key}", formats[key]) for key, name in settings.items()
     }
     if len(set(outputs.values())) != len(outputs) or any(path in protected for path in outputs.values()):
         raise ValueError("Output filenames must be distinct and separate from the input files")
@@ -165,14 +175,19 @@ def _factors(value: Any) -> dict[str, Factor]:
     return factors
 
 
-def _periods(value: Any, forecast_months: int, forecast_lag: int) -> tuple[Window, Window]:
-    period = _mapping(value, "period_settings", required=("last_sample_date", "sample_years"))
+def _periods(value: Any, with_forecast: bool) -> tuple[Window, Window | None]:
+    required = ("last_sample_date", "sample_years")
+    if with_forecast:
+        required += ("forecast_months", "forecast_lag")
+    period = _mapping(value, "period_settings", required=required)
     end = _date(period["last_sample_date"], "last_sample_date")
     if not pd.Timestamp(end).is_month_end:
         raise ValueError("last_sample_date must be a month-end date")
     years = _int(period["sample_years"], "sample_years")
-    samples, forecasts = create_periods(end, 1, forecast_months, forecast_lag, years)
-    return (samples[0][0], samples[0][1]), (forecasts[0][0], forecasts[0][1])
+    months = _int(period.get("forecast_months", 1), "forecast_months")
+    lag = _int(period.get("forecast_lag", 0), "forecast_lag", 0)
+    (sample,), (forecast,) = create_periods(end, 1, months, lag, years)
+    return (sample[0], sample[1]), (forecast[0], forecast[1]) if with_forecast else None
 
 
 def _garch_shocks(value: Any, sample: Window) -> GarchShockSettings:
@@ -197,6 +212,9 @@ def _garch_shocks(value: Any, sample: Window) -> GarchShockSettings:
 
 def _garch_args(garch: dict[str, Any], sample: Window) -> dict[str, Any]:
     """Validate the GARCH simulation arguments against the estimation sample."""
+    _mapping(garch, "garch settings", required=(
+        "horizon1", "horizon2", "nsims", "start_point_window", "start_point_quantile",
+    ), optional=("shocks",))
     quantile = _number(garch["start_point_quantile"], "garch.start_point_quantile")
     if not 0 <= quantile <= 1:
         raise ValueError("garch.start_point_quantile must be between 0 and 1")
@@ -212,54 +230,48 @@ def _garch_args(garch: dict[str, Any], sample: Window) -> dict[str, Any]:
     }
 
 
-def load_run(path: str | Path, *, model: str, yaml_text: str | None = None) -> RunInputs:
-    """Validate the supplied VaR model sections and return inputs for the selected model."""
-    models = ("garch", "circular_bootstrap")
-    if model not in models:
-        raise ValueError("model must be garch or circular_bootstrap")
+def load_runs(path: str | Path, *, yaml_text: str | None = None) -> dict[str, RunInputs]:
+    """Validate named runs in file order. Resolve paths relative to the YAML file."""
     path = Path(path).resolve()
     source = _mapping(
-        _read(path, yaml_text), "VaR specifications",
-        required=("pricing_data", "factors", "period_settings"), optional=models,
+        _read(path, yaml_text), "VaR specifications", required=("pricing_data", "factors", "runs"),
     )
-    if model not in source:
-        raise ValueError(f"{path.name} is missing the selected {model} section")
     prices = _path(path.parent, source["pricing_data"], "pricing_data", (".csv", ".parquet"))
     factors = _factors(source["factors"])
-    protected = (path, prices)
-    garch = {}
-    if "garch" in source:
-        garch = _mapping(source["garch"], "garch", required=(
-            "forecast_months", "forecast_lag", "horizon1", "horizon2", "nsims",
-            "start_point_window", "start_point_quantile", "outputs",
-        ), optional=("shocks",))
-    months = _int(garch.get("forecast_months", 12), "garch.forecast_months")
-    lag = _int(garch.get("forecast_lag", 0), "garch.forecast_lag", 0)
-    sample, forecast = _periods(source["period_settings"], months, lag)
-
+    protected = {path, prices}
     runs = {}
-    if garch:
-        outputs = _outputs(
-            path.parent, garch["outputs"],
-            {"excel": ".xlsx", "parquet": ".parquet", "qa": ".xlsx"}, protected,
-        )
-        runs["garch"] = RunInputs(
-            "garch", prices, factors, sample, forecast, _garch_args(garch, sample), outputs,
-        )
-        protected += tuple(outputs.values())
-    if "circular_bootstrap" in source:
-        bootstrap = _mapping(
-            source["circular_bootstrap"], "circular_bootstrap", required=("nboot", "var_p", "outputs"),
-        )
-        var_p = _number(bootstrap["var_p"], "circular_bootstrap.var_p")
-        if not 0 < var_p < 1:
-            raise ValueError("circular_bootstrap.var_p must be between 0 and 1")
-        args = {"nboot": _int(bootstrap["nboot"], "circular_bootstrap.nboot"), "var_p": var_p}
-        outputs = _outputs(path.parent, bootstrap["outputs"], {"excel": ".xlsx"}, protected)
-        runs["circular_bootstrap"] = RunInputs(
-            "circular_bootstrap", prices, factors, sample, None, args, outputs,
-        )
-    return runs[model]
+    for run_id, record in _mapping(source["runs"], "runs").items():
+        if _text(run_id, "run ID") != run_id:
+            raise ValueError(f"Run ID {run_id!r} has leading or trailing whitespace")
+        run = _mapping(record, run_id, required=("model", "period_settings", "settings", "outputs"))
+        model = run["model"]
+        formats = {"excel": (".xlsx",), "var": (".csv", ".parquet")}
+        if model == "garch":
+            formats["qa"] = (".xlsx",)
+            outputs = _outputs(path.parent, run["outputs"], formats, protected)
+            sample, forecast = _periods(run["period_settings"], with_forecast=True)
+            args = _garch_args(run["settings"], sample)
+        elif model == "circular_bootstrap":
+            outputs = _outputs(path.parent, run["outputs"], formats, protected, optional=("var",))
+            sample, forecast = _periods(run["period_settings"], with_forecast="var" in outputs)
+            settings = _mapping(run["settings"], "circular bootstrap settings", required=("nboot", "var_p"))
+            var_p = _number(settings["var_p"], "var_p")
+            if not 0 < var_p < 1:
+                raise ValueError("var_p must be between 0 and 1")
+            args = {"nboot": _int(settings["nboot"], "nboot"), "var_p": var_p}
+        else:
+            raise ValueError(f"{run_id}: model must be garch or circular_bootstrap")
+        runs[run_id] = RunInputs(run_id, model, prices, factors, sample, forecast, args, outputs)
+        protected.update(outputs.values())
+    return runs
+
+
+def load_run(path: str | Path, *, run_id: str, yaml_text: str | None = None) -> RunInputs:
+    """Load the specified run ID from validated VaR specifications."""
+    runs = load_runs(path, yaml_text=yaml_text)
+    if run_id not in runs:
+        raise ValueError(f"Unknown run ID {run_id!r}. Available IDs: {', '.join(runs)}")
+    return runs[run_id]
 
 
 def load_pricing_refresh(path: str | Path, *, yaml_text: str | None = None) -> PricingRefresh:
@@ -282,6 +294,7 @@ def load_pricing_refresh(path: str | Path, *, yaml_text: str | None = None) -> P
     if len(inputs) != len(set(inputs)):
         raise ValueError("Pricing refresh input paths must be distinct")
     outputs = _outputs(
-        base, fields["outputs"], {"review": ".csv", "observations": ".csv", "coverage": ".csv"}, inputs,
+        base, fields["outputs"],
+        {"review": (".csv",), "observations": (".csv",), "coverage": (".csv",)}, set(inputs),
     )
     return PricingRefresh(current, holidays, ice, jpm, override, outputs)

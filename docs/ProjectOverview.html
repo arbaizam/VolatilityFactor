@@ -7905,7 +7905,6 @@ pricing data (+ QA report) ──────────┘                    
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
 <div class="highlight hl-ipython3"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">tempfile</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
@@ -7917,9 +7916,8 @@ pricing data (+ QA report) ──────────┘                    
 <span class="n">ROOT</span> <span class="o">=</span> <span class="n">Path</span><span class="o">.</span><span class="n">cwd</span><span class="p">()</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
 <span class="k">if</span> <span class="n">ROOT</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"notebooks"</span><span class="p">:</span>
     <span class="n">ROOT</span> <span class="o">=</span> <span class="n">ROOT</span><span class="o">.</span><span class="n">parent</span>
-<span class="n">sys</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">insert</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">ROOT</span> <span class="o">/</span> <span class="s2">"notebooks"</span><span class="p">))</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">yaml_parser</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_run</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">volatility_factor.yaml_parser</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_run</span>
 
 <span class="n">pio</span><span class="o">.</span><span class="n">renderers</span><span class="o">.</span><span class="n">default</span> <span class="o">=</span> <span class="s2">"plotly_mimetype+notebook_connected"</span>
 <span class="n">pd</span><span class="o">.</span><span class="n">set_option</span><span class="p">(</span><span class="s2">"display.max_columns"</span><span class="p">,</span> <span class="mi">30</span><span class="p">)</span>
@@ -7956,7 +7954,7 @@ pricing data (+ QA report) ──────────┘                    
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
 <div class="highlight hl-ipython3"><pre><span></span><span class="n">CONFIG</span> <span class="o">=</span> <span class="n">ROOT</span> <span class="o">/</span> <span class="s2">"configs"</span> <span class="o">/</span> <span class="s2">"var_specs.yaml"</span>
-<span class="n">inputs</span> <span class="o">=</span> <span class="n">load_run</span><span class="p">(</span><span class="n">CONFIG</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="s2">"garch"</span><span class="p">)</span>
+<span class="n">inputs</span> <span class="o">=</span> <span class="n">load_run</span><span class="p">(</span><span class="n">CONFIG</span><span class="p">,</span> <span class="n">run_id</span><span class="o">=</span><span class="s2">"garch_2024"</span><span class="p">)</span>
 <span class="n">data</span> <span class="o">=</span> <span class="n">vf</span><span class="o">.</span><span class="n">get_data</span><span class="p">(</span><span class="n">inputs</span><span class="o">.</span><span class="n">pricing_data</span><span class="p">)</span>
 <span class="n">factors</span> <span class="o">=</span> <span class="n">inputs</span><span class="o">.</span><span class="n">factors</span>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"YAML:"</span><span class="p">,</span> <span class="n">CONFIG</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
@@ -7983,7 +7981,7 @@ PricingData(rows=408269, tickers=66, source='C:\\Users\\aarba\\pydev\\Volatility
 <div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
 <div class="jp-RenderedText jp-OutputArea-output" data-mime-type="text/plain" tabindex="0">
 <pre>{'excel': WindowsPath('C:/Users/aarba/pydev/VolatilityFactor/output/combined_vars_2024-12-31.xlsx'),
- 'parquet': WindowsPath('C:/Users/aarba/pydev/VolatilityFactor/output/combined_vars_2024-12-31.parquet'),
+ 'var': WindowsPath('C:/Users/aarba/pydev/VolatilityFactor/output/combined_vars_2024-12-31.parquet'),
  'qa': WindowsPath('C:/Users/aarba/pydev/VolatilityFactor/output/QA1_combined_vars_2024-12-31.xlsx')}</pre>
 </div>
 </div>
@@ -8037,7 +8035,7 @@ PricingData(rows=408269, tickers=66, source='C:\\Users\\aarba\\pydev\\Volatility
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h2 id="3.-Configuration">3. Configuration<a class="anchor-link" href="#3.-Configuration">¶</a></h2><p>Both models share <code>pricing_data</code>, <code>factors</code>, and the sample dates in <code>period_settings</code>. The <code>garch</code> section holds forecast timing and simulation inputs, including one starting-state window and one quantile. The <code>circular_bootstrap</code> section holds its resampling settings. Each section names its own output files, and each call to <code>load_run()</code> selects one model after validating the supplied sections. The YAML may omit the other model.</p>
+<h2 id="3.-Configuration">3. Configuration<a class="anchor-link" href="#3.-Configuration">¶</a></h2><p>Named runs share <code>pricing_data</code> and <code>factors</code>. Each run specifies its model, sample period, settings, and output paths. <code>load_run()</code> selects a single ID. The model functions also accept explicit inputs for ad hoc work.</p>
 </div>
 </div>
 </div>
@@ -9693,7 +9691,7 @@ Distribution:                  Normal   AIC:                           10988.5
 Method:            Maximum Likelihood   BIC:                           11005.7
                                         No. Observations:                 2273
 Date:                Fri, Dec 04 2026   Df Residuals:                     2273
-Time:                        14:37:53   Df Model:                            0
+Time:                        16:05:15   Df Model:                            0
                               Volatility Model
 ============================================================================
                  coef    std err          t      P&gt;|t|      95.0% Conf. Int.
@@ -10600,7 +10598,7 @@ the sample. The circular block bootstrap resamples blocks of daily returns.</p>
  'VaRp': '99Q',
  'NDays': 10,
  'BootstrapReplications': 1000,
- 'VaR': np.float64(2.7402961105462844)}</pre>
+ 'VaR': np.float64(2.740296110546285)}</pre>
 </div>
 </div>
 </div>
@@ -11580,7 +11578,7 @@ Breaks in 2024 at 3%: 0
 <div class="jp-InputPrompt jp-InputArea-prompt">In [43]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-ipython3"><pre><span></span><span class="n">bt_run</span> <span class="o">=</span> <span class="n">vf</span><span class="o">.</span><span class="n">run_backtests</span><span class="p">(</span><span class="n">run</span><span class="o">.</span><span class="n">results</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">data</span><span class="p">)</span>
+<div class="highlight hl-ipython3"><pre><span></span><span class="n">bt_run</span> <span class="o">=</span> <span class="n">vf</span><span class="o">.</span><span class="n">run_backtests</span><span class="p">(</span><span class="n">saved_path</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">data</span><span class="p">)</span>
 <span class="n">vf</span><span class="o">.</span><span class="n">save_results</span><span class="p">(</span><span class="n">bt_run</span><span class="o">.</span><span class="n">detail</span><span class="p">,</span> <span class="n">OUT</span> <span class="o">/</span> <span class="s2">"backtesting_detail.parquet"</span><span class="p">)</span>
 <span class="n">vf</span><span class="o">.</span><span class="n">save_results</span><span class="p">(</span><span class="n">bt_run</span><span class="o">.</span><span class="n">independence</span><span class="p">,</span> <span class="n">OUT</span> <span class="o">/</span> <span class="s2">"independence_tests.xlsx"</span><span class="p">)</span>
 <span class="n">bt_run</span><span class="o">.</span><span class="n">independence</span><span class="o">.</span><span class="n">head</span><span class="p">()</span>
@@ -11884,7 +11882,7 @@ Breaks in 2024 at 3%: 0
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h3 id="Backtest-VaR-thresholds-from-a-CSV">Backtest VaR thresholds from a CSV<a class="anchor-link" href="#Backtest-VaR-thresholds-from-a-CSV">¶</a></h3><p>The CSV has one row per factor ID and liquidation horizon. <code>ID</code> matches an entry in <code>factors</code>, which supplies the tickers and weights. <code>NDays</code> is the liquidation horizon, and <code>VaR</code> is in arithmetic percent (for example, <code>2.5</code> means a 2.5% loss threshold). Pass the inclusive forecast dates and the VaR confidence level to <code>run_backtests()</code>.</p>
+<h3 id="Backtest-VaR-thresholds-from-a-CSV">Backtest VaR thresholds from a CSV<a class="anchor-link" href="#Backtest-VaR-thresholds-from-a-CSV">¶</a></h3><p>CSV and Parquet use the same layout, including the portfolio, forecast dates, and confidence on each row.</p>
 </div>
 </div>
 </div>
@@ -11896,15 +11894,8 @@ Breaks in 2024 at 3%: 0
 <div class="jp-InputPrompt jp-InputArea-prompt">In [45]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-ipython3"><pre><span></span><span class="n">var_csv</span> <span class="o">=</span> <span class="n">OUT</span> <span class="o">/</span> <span class="s2">"example_var_thresholds.csv"</span>
-<span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">([</span>
-    <span class="p">{</span><span class="s2">"ID"</span><span class="p">:</span> <span class="s2">"agy_cmo"</span><span class="p">,</span> <span class="s2">"NDays"</span><span class="p">:</span> <span class="mi">10</span><span class="p">,</span> <span class="s2">"VaR"</span><span class="p">:</span> <span class="mf">2.5</span><span class="p">},</span>
-    <span class="p">{</span><span class="s2">"ID"</span><span class="p">:</span> <span class="s2">"G6P0[50];G9P0[50]"</span><span class="p">,</span> <span class="s2">"NDays"</span><span class="p">:</span> <span class="mi">10</span><span class="p">,</span> <span class="s2">"VaR"</span><span class="p">:</span> <span class="mf">3.5</span><span class="p">},</span>
-<span class="p">])</span><span class="o">.</span><span class="n">to_csv</span><span class="p">(</span><span class="n">var_csv</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-
-<span class="n">csv_backtest</span> <span class="o">=</span> <span class="n">vf</span><span class="o">.</span><span class="n">run_backtests</span><span class="p">(</span>
-    <span class="n">var_file</span><span class="o">=</span><span class="n">var_csv</span><span class="p">,</span> <span class="n">forecast_window</span><span class="o">=</span><span class="p">(</span><span class="s2">"2025-04-01"</span><span class="p">,</span> <span class="s2">"2025-12-31"</span><span class="p">),</span> <span class="n">var_level</span><span class="o">=</span><span class="mf">0.95</span><span class="p">,</span> <span class="n">factors</span><span class="o">=</span><span class="n">factors</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">data</span><span class="p">,</span>
-<span class="p">)</span>
+<div class="highlight hl-ipython3"><pre><span></span><span class="n">var_csv</span> <span class="o">=</span> <span class="n">vf</span><span class="o">.</span><span class="n">save_results</span><span class="p">(</span><span class="n">run</span><span class="o">.</span><span class="n">long</span><span class="o">.</span><span class="n">query</span><span class="p">(</span><span class="s2">"VaRQ == '95Q'"</span><span class="p">),</span> <span class="n">OUT</span> <span class="o">/</span> <span class="s2">"example_var_thresholds.csv"</span><span class="p">)</span>
+<span class="n">csv_backtest</span> <span class="o">=</span> <span class="n">vf</span><span class="o">.</span><span class="n">run_backtests</span><span class="p">(</span><span class="n">var_csv</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">data</span><span class="p">)</span>
 <span class="n">csv_backtest</span><span class="o">.</span><span class="n">independence</span><span class="p">[[</span><span class="s2">"Volatility_Factor_ID"</span><span class="p">,</span> <span class="s2">"NDays"</span><span class="p">,</span> <span class="s2">"Observations"</span><span class="p">,</span> <span class="s2">"Exceptions"</span><span class="p">,</span> <span class="s2">"Independence"</span><span class="p">]]</span>
 </pre></div>
 </div>
@@ -11954,10 +11945,26 @@ Breaks in 2024 at 3%: 0
 </tr>
 <tr>
 <th>1</th>
+<td>agy_cmo</td>
+<td>252</td>
+<td>0</td>
+<td>0</td>
+<td>None</td>
+</tr>
+<tr>
+<th>2</th>
 <td>G6P0[50];G9P0[50]</td>
 <td>10</td>
 <td>179</td>
-<td>1</td>
+<td>0</td>
+<td>None</td>
+</tr>
+<tr>
+<th>3</th>
+<td>G6P0[50];G9P0[50]</td>
+<td>252</td>
+<td>0</td>
+<td>0</td>
 <td>None</td>
 </tr>
 </tbody>
@@ -12157,9 +12164,7 @@ Columns are prefixed with the quarter number.</p>
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<p><strong>Exceptions.</strong> The exception report accepts explicit observation windows for
-any liquidation horizon. For a modeled threshold, also pass the estimation dates and
-starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</code>.</p>
+<p><strong>Exceptions.</strong> Supply observation windows and a VaR file. This example selects the 95% thresholds. The monitoring notebook uses quarterly windows for one-day thresholds when the file supplies them.</p>
 </div>
 </div>
 </div>
@@ -12171,14 +12176,9 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <div class="jp-InputPrompt jp-InputArea-prompt">In [48]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-ipython3"><pre><span></span><span class="n">sample_window</span> <span class="o">=</span> <span class="n">periods</span><span class="o">.</span><span class="n">full</span>
-<span class="n">start_vals</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">inputs</span><span class="o">.</span><span class="n">model_args</span><span class="p">[</span><span class="s2">"start_point_window"</span><span class="p">],</span> <span class="n">inputs</span><span class="o">.</span><span class="n">model_args</span><span class="p">[</span><span class="s2">"start_point_quantile"</span><span class="p">])</span>
-<span class="n">quarter_windows</span> <span class="o">=</span> <span class="p">{</span><span class="n">q</span><span class="p">:</span> <span class="n">periods</span><span class="o">.</span><span class="n">quarter</span><span class="p">(</span><span class="n">q</span><span class="p">)</span> <span class="k">for</span> <span class="n">q</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">)}</span>
-<span class="n">monitoring_settings</span> <span class="o">=</span> <span class="p">{</span><span class="n">key</span><span class="p">:</span> <span class="n">inputs</span><span class="o">.</span><span class="n">model_args</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"horizon1"</span><span class="p">,</span> <span class="s2">"horizon2"</span><span class="p">,</span> <span class="s2">"shocks"</span><span class="p">)}</span>
-<span class="n">monitoring</span><span class="o">.</span><span class="n">exception_report</span><span class="p">(</span>
-    <span class="n">quarter_windows</span><span class="o">.</span><span class="n">values</span><span class="p">(),</span> <span class="n">ndays</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">sample_window</span><span class="o">=</span><span class="n">sample_window</span><span class="p">,</span> <span class="n">start_vals</span><span class="o">=</span><span class="n">start_vals</span><span class="p">,</span>
-    <span class="n">nsims</span><span class="o">=</span><span class="mi">2_000</span><span class="p">,</span> <span class="n">factors</span><span class="o">=</span><span class="n">run_factors</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">data</span><span class="p">,</span> <span class="o">**</span><span class="n">monitoring_settings</span><span class="p">,</span>
-<span class="p">)</span>
+<div class="highlight hl-ipython3"><pre><span></span><span class="n">quarter_windows</span> <span class="o">=</span> <span class="p">{</span><span class="n">q</span><span class="p">:</span> <span class="n">periods</span><span class="o">.</span><span class="n">quarter</span><span class="p">(</span><span class="n">q</span><span class="p">)</span> <span class="k">for</span> <span class="n">q</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">)}</span>
+<span class="n">monitoring_settings</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"data"</span><span class="p">:</span> <span class="n">data</span><span class="p">,</span> <span class="s2">"var_file"</span><span class="p">:</span> <span class="n">var_csv</span><span class="p">,</span> <span class="s2">"var_level"</span><span class="p">:</span> <span class="mf">0.95</span><span class="p">}</span>
+<span class="n">monitoring</span><span class="o">.</span><span class="n">exception_report</span><span class="p">(</span><span class="n">quarter_windows</span><span class="o">.</span><span class="n">values</span><span class="p">(),</span> <span class="n">ndays</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="o">**</span><span class="n">monitoring_settings</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -12227,9 +12227,9 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <th>0</th>
 <td>agy_cmo</td>
 <td>CMOS</td>
-<td>1</td>
-<td>1</td>
-<td>0.9571</td>
+<td>1.0</td>
+<td>10</td>
+<td>3.1819</td>
 <td>2025-01-01</td>
 <td>2025-03-31</td>
 <td>0</td>
@@ -12241,23 +12241,23 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <th>1</th>
 <td>agy_cmo</td>
 <td>CMOS</td>
-<td>1</td>
-<td>1</td>
-<td>0.9571</td>
+<td>1.0</td>
+<td>10</td>
+<td>3.1819</td>
 <td>2025-04-01</td>
 <td>2025-06-30</td>
-<td>1</td>
+<td>0</td>
 <td>None</td>
 <td>0</td>
-<td>1</td>
+<td>0</td>
 </tr>
 <tr>
 <th>2</th>
 <td>agy_cmo</td>
 <td>CMOS</td>
-<td>1</td>
-<td>1</td>
-<td>0.9571</td>
+<td>1.0</td>
+<td>10</td>
+<td>3.1819</td>
 <td>2025-07-01</td>
 <td>2025-09-30</td>
 <td>0</td>
@@ -12269,9 +12269,9 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <th>3</th>
 <td>agy_cmo</td>
 <td>CMOS</td>
-<td>1</td>
-<td>1</td>
-<td>0.9571</td>
+<td>1.0</td>
+<td>10</td>
+<td>3.1819</td>
 <td>2025-10-01</td>
 <td>2025-12-31</td>
 <td>0</td>
@@ -12284,8 +12284,8 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <td>G6P0[50];G9P0[50]</td>
 <td>G6P0, G9P0</td>
 <td>0.5, 0.5</td>
-<td>1</td>
-<td>1.5299</td>
+<td>10</td>
+<td>5.0120</td>
 <td>2025-01-01</td>
 <td>2025-03-31</td>
 <td>0</td>
@@ -12298,8 +12298,8 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <td>G6P0[50];G9P0[50]</td>
 <td>G6P0, G9P0</td>
 <td>0.5, 0.5</td>
-<td>1</td>
-<td>1.5299</td>
+<td>10</td>
+<td>5.0120</td>
 <td>2025-04-01</td>
 <td>2025-06-30</td>
 <td>0</td>
@@ -12312,8 +12312,8 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <td>G6P0[50];G9P0[50]</td>
 <td>G6P0, G9P0</td>
 <td>0.5, 0.5</td>
-<td>1</td>
-<td>1.5299</td>
+<td>10</td>
+<td>5.0120</td>
 <td>2025-07-01</td>
 <td>2025-09-30</td>
 <td>0</td>
@@ -12326,8 +12326,8 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <td>G6P0[50];G9P0[50]</td>
 <td>G6P0, G9P0</td>
 <td>0.5, 0.5</td>
-<td>1</td>
-<td>1.5299</td>
+<td>10</td>
+<td>5.0120</td>
 <td>2025-10-01</td>
 <td>2025-12-31</td>
 <td>0</td>
@@ -12351,10 +12351,7 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
 <div class="highlight hl-ipython3"><pre><span></span><span class="n">pooled_window</span> <span class="o">=</span> <span class="p">(</span><span class="n">quarter_windows</span><span class="p">[</span><span class="mi">2</span><span class="p">][</span><span class="mi">0</span><span class="p">],</span> <span class="n">quarter_windows</span><span class="p">[</span><span class="mi">3</span><span class="p">][</span><span class="mi">1</span><span class="p">])</span>
-<span class="n">monitoring</span><span class="o">.</span><span class="n">exception_report</span><span class="p">(</span>
-    <span class="p">[</span><span class="n">pooled_window</span><span class="p">],</span> <span class="n">ndays</span><span class="o">=</span><span class="p">[</span><span class="mi">10</span><span class="p">,</span> <span class="mi">252</span><span class="p">],</span> <span class="n">sample_window</span><span class="o">=</span><span class="n">sample_window</span><span class="p">,</span>
-    <span class="n">start_vals</span><span class="o">=</span><span class="n">start_vals</span><span class="p">,</span> <span class="n">nsims</span><span class="o">=</span><span class="mi">2_000</span><span class="p">,</span> <span class="n">factors</span><span class="o">=</span><span class="n">run_factors</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">data</span><span class="p">,</span> <span class="o">**</span><span class="n">monitoring_settings</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="n">monitoring</span><span class="o">.</span><span class="n">exception_report</span><span class="p">([</span><span class="n">pooled_window</span><span class="p">],</span> <span class="n">ndays</span><span class="o">=</span><span class="p">[</span><span class="mi">10</span><span class="p">,</span> <span class="mi">252</span><span class="p">],</span> <span class="o">**</span><span class="n">monitoring_settings</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -12403,9 +12400,9 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <th>0</th>
 <td>agy_cmo</td>
 <td>CMOS</td>
-<td>1</td>
+<td>1.0</td>
 <td>10</td>
-<td>3.1441</td>
+<td>3.1819</td>
 <td>2025-04-01</td>
 <td>2025-09-30</td>
 <td>0</td>
@@ -12417,9 +12414,9 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <th>1</th>
 <td>agy_cmo</td>
 <td>CMOS</td>
-<td>1</td>
+<td>1.0</td>
 <td>252</td>
-<td>11.4099</td>
+<td>11.2611</td>
 <td>2025-04-01</td>
 <td>2025-09-30</td>
 <td>0</td>
@@ -12433,7 +12430,7 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <td>G6P0, G9P0</td>
 <td>0.5, 0.5</td>
 <td>10</td>
-<td>5.0433</td>
+<td>5.0120</td>
 <td>2025-04-01</td>
 <td>2025-09-30</td>
 <td>0</td>
@@ -12447,7 +12444,7 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <td>G6P0, G9P0</td>
 <td>0.5, 0.5</td>
 <td>252</td>
-<td>18.4783</td>
+<td>18.4300</td>
 <td>2025-04-01</td>
 <td>2025-09-30</td>
 <td>0</td>
@@ -12481,10 +12478,7 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <div class="jp-InputPrompt jp-InputArea-prompt">In [50]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-ipython3"><pre><span></span><span class="n">monitoring</span><span class="o">.</span><span class="n">shortfall_report</span><span class="p">(</span>
-    <span class="n">pooled_window</span><span class="p">,</span> <span class="n">tickers</span><span class="o">=</span><span class="s2">"CMOS"</span><span class="p">,</span> <span class="n">sample_window</span><span class="o">=</span><span class="n">sample_window</span><span class="p">,</span> <span class="n">start_vals</span><span class="o">=</span><span class="n">start_vals</span><span class="p">,</span> <span class="n">ndays</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">nsims</span><span class="o">=</span><span class="mi">2_000</span><span class="p">,</span>
-    <span class="n">data</span><span class="o">=</span><span class="n">data</span><span class="p">,</span> <span class="o">**</span><span class="n">monitoring_settings</span><span class="p">,</span>
-<span class="p">)</span>
+<div class="highlight hl-ipython3"><pre><span></span><span class="n">monitoring</span><span class="o">.</span><span class="n">shortfall_report</span><span class="p">(</span><span class="n">pooled_window</span><span class="p">,</span> <span class="n">factor_id</span><span class="o">=</span><span class="s2">"agy_cmo"</span><span class="p">,</span> <span class="n">ndays</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="o">**</span><span class="n">monitoring_settings</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -12525,23 +12519,23 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 <tbody>
 <tr>
 <th>2025-04-01</th>
-<td>0.0381</td>
+<td>0.0385</td>
 </tr>
 <tr>
 <th>2025-04-02</th>
-<td>0.0346</td>
+<td>0.0350</td>
 </tr>
 <tr>
 <th>2025-04-03</th>
-<td>0.0409</td>
+<td>0.0413</td>
 </tr>
 <tr>
 <th>2025-04-04</th>
-<td>0.0417</td>
+<td>0.0420</td>
 </tr>
 <tr>
 <th>2025-04-07</th>
-<td>0.0366</td>
+<td>0.0370</td>
 </tr>
 <tr>
 <th>...</th>
@@ -12549,23 +12543,23 @@ starting values. For an external threshold, pass a CSV with <code>ID,NDays,VaR</
 </tr>
 <tr>
 <th>2025-09-24</th>
-<td>0.0313</td>
+<td>0.0317</td>
 </tr>
 <tr>
 <th>2025-09-25</th>
-<td>0.0289</td>
+<td>0.0293</td>
 </tr>
 <tr>
 <th>2025-09-26</th>
-<td>0.0309</td>
+<td>0.0313</td>
 </tr>
 <tr>
 <th>2025-09-29</th>
-<td>0.0320</td>
+<td>0.0324</td>
 </tr>
 <tr>
 <th>2025-09-30</th>
-<td>0.0309</td>
+<td>0.0313</td>
 </tr>
 </tbody>
 </table>
@@ -12597,7 +12591,7 @@ as a percentage. It includes the start and end dates of the selected window.</p>
 <div class="jp-InputPrompt jp-InputArea-prompt">In [51]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-ipython3"><pre><span></span><span class="n">monitoring</span><span class="o">.</span><span class="n">drawdown_report</span><span class="p">({</span><span class="n">q</span><span class="p">:</span> <span class="n">quarter_windows</span><span class="p">[</span><span class="n">q</span><span class="p">]</span> <span class="k">for</span> <span class="n">q</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">)},</span> <span class="n">factors</span><span class="o">=</span><span class="n">factors</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">data</span><span class="p">)</span>
+<div class="highlight hl-ipython3"><pre><span></span><span class="n">monitoring</span><span class="o">.</span><span class="n">drawdown_report</span><span class="p">({</span><span class="n">q</span><span class="p">:</span> <span class="n">quarter_windows</span><span class="p">[</span><span class="n">q</span><span class="p">]</span> <span class="k">for</span> <span class="n">q</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">)},</span> <span class="o">**</span><span class="n">monitoring_settings</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -12641,6 +12635,8 @@ as a percentage. It includes the start and end dates of the selected window.</p>
 <th>Worst 10-Day Arithmetic Drawdown</th>
 <th>Drawdown Start</th>
 <th>Drawdown End</th>
+<th>VaR</th>
+<th>VaR Exceeded</th>
 </tr>
 </thead>
 <tbody>
@@ -12659,12 +12655,14 @@ as a percentage. It includes the start and end dates of the selected window.</p>
 <td>1.6502</td>
 <td>2025-01-29</td>
 <td>2025-02-12</td>
+<td>5.0120</td>
+<td>False</td>
 </tr>
 <tr>
 <th>1</th>
 <td>agy_cmo</td>
 <td>CMOS</td>
-<td>None</td>
+<td>1.0</td>
 <td>1</td>
 <td>2025-01-01</td>
 <td>2025-03-31</td>
@@ -12675,41 +12673,11 @@ as a percentage. It includes the start and end dates of the selected window.</p>
 <td>1.4340</td>
 <td>2024-12-30</td>
 <td>2025-01-14</td>
+<td>3.1819</td>
+<td>False</td>
 </tr>
 <tr>
 <th>2</th>
-<td>G2P0</td>
-<td>G2P0</td>
-<td>None</td>
-<td>1</td>
-<td>2025-01-01</td>
-<td>2025-03-31</td>
-<td>10</td>
-<td>61</td>
-<td>-0.0077</td>
-<td>0.0077</td>
-<td>0.7717</td>
-<td>2024-12-30</td>
-<td>2025-01-14</td>
-</tr>
-<tr>
-<th>3</th>
-<td>G1P0</td>
-<td>G1P0</td>
-<td>None</td>
-<td>1</td>
-<td>2025-01-01</td>
-<td>2025-03-31</td>
-<td>10</td>
-<td>61</td>
-<td>-0.0014</td>
-<td>0.0014</td>
-<td>0.1430</td>
-<td>2025-03-10</td>
-<td>2025-03-24</td>
-</tr>
-<tr>
-<th>4</th>
 <td>G6P0[50];G9P0[50]</td>
 <td>G6P0; G9P0</td>
 <td>0.5; 0.5</td>
@@ -12723,12 +12691,14 @@ as a percentage. It includes the start and end dates of the selected window.</p>
 <td>3.5019</td>
 <td>2025-04-29</td>
 <td>2025-05-13</td>
+<td>5.0120</td>
+<td>False</td>
 </tr>
 <tr>
-<th>5</th>
+<th>3</th>
 <td>agy_cmo</td>
 <td>CMOS</td>
-<td>None</td>
+<td>1.0</td>
 <td>2</td>
 <td>2025-04-01</td>
 <td>2025-06-30</td>
@@ -12739,41 +12709,11 @@ as a percentage. It includes the start and end dates of the selected window.</p>
 <td>2.2137</td>
 <td>2025-04-30</td>
 <td>2025-05-14</td>
+<td>3.1819</td>
+<td>False</td>
 </tr>
 <tr>
-<th>6</th>
-<td>G2P0</td>
-<td>G2P0</td>
-<td>None</td>
-<td>2</td>
-<td>2025-04-01</td>
-<td>2025-06-30</td>
-<td>10</td>
-<td>62</td>
-<td>-0.0121</td>
-<td>0.0121</td>
-<td>1.2025</td>
-<td>2025-04-30</td>
-<td>2025-05-14</td>
-</tr>
-<tr>
-<th>7</th>
-<td>G1P0</td>
-<td>G1P0</td>
-<td>None</td>
-<td>2</td>
-<td>2025-04-01</td>
-<td>2025-06-30</td>
-<td>10</td>
-<td>62</td>
-<td>-0.0056</td>
-<td>0.0056</td>
-<td>0.5586</td>
-<td>2025-04-30</td>
-<td>2025-05-14</td>
-</tr>
-<tr>
-<th>8</th>
+<th>4</th>
 <td>G6P0[50];G9P0[50]</td>
 <td>G6P0; G9P0</td>
 <td>0.5; 0.5</td>
@@ -12787,12 +12727,14 @@ as a percentage. It includes the start and end dates of the selected window.</p>
 <td>1.9531</td>
 <td>2025-06-30</td>
 <td>2025-07-15</td>
+<td>5.0120</td>
+<td>False</td>
 </tr>
 <tr>
-<th>9</th>
+<th>5</th>
 <td>agy_cmo</td>
 <td>CMOS</td>
-<td>None</td>
+<td>1.0</td>
 <td>3</td>
 <td>2025-07-01</td>
 <td>2025-09-30</td>
@@ -12803,38 +12745,8 @@ as a percentage. It includes the start and end dates of the selected window.</p>
 <td>1.4453</td>
 <td>2025-06-30</td>
 <td>2025-07-15</td>
-</tr>
-<tr>
-<th>10</th>
-<td>G2P0</td>
-<td>G2P0</td>
-<td>None</td>
-<td>3</td>
-<td>2025-07-01</td>
-<td>2025-09-30</td>
-<td>10</td>
-<td>64</td>
-<td>-0.0088</td>
-<td>0.0088</td>
-<td>0.8729</td>
-<td>2025-08-28</td>
-<td>2025-09-12</td>
-</tr>
-<tr>
-<th>11</th>
-<td>G1P0</td>
-<td>G1P0</td>
-<td>None</td>
-<td>3</td>
-<td>2025-07-01</td>
-<td>2025-09-30</td>
-<td>10</td>
-<td>64</td>
-<td>-0.0025</td>
-<td>0.0025</td>
-<td>0.2538</td>
-<td>2025-06-30</td>
-<td>2025-07-15</td>
+<td>3.1819</td>
+<td>False</td>
 </tr>
 </tbody>
 </table>
@@ -12850,18 +12762,9 @@ as a percentage. It includes the start and end dates of the selected window.</p>
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h2 id="12.-Testing-and-validation">12. Testing and validation<a class="anchor-link" href="#12.-Testing-and-validation">¶</a></h2><p>The package's tests run with:</p>
-<div class="highlight"><pre><span></span>pytest<span class="w"> </span>-m<span class="w"> </span><span class="s2">"not regression"</span><span class="w">   </span><span class="c1"># fast unit tests</span>
-pytest<span class="w"> </span>-m<span class="w"> </span>regression<span class="w">         </span><span class="c1"># checks against reference outputs</span>
-</pre></div>
-<ul>
-<li><strong>Regression tests</strong> compare fitted models, simulation paths, VaR outputs, backtest
-details and monitoring reports with checked-in reference fixtures. Reported VaR matches
-exactly, with tight tolerances for unrounded calculations.</li>
-<li><strong>Unit tests</strong> cover YAML validation and explicit data loading, validation, the GARCH audit fields, the price QA report
-and every chart.</li>
-</ul>
-<p>To try a model against different data, run it with another price file, e.g. the test extract:</p>
+<h2 id="12.-Testing-and-validation">12. Testing and validation<a class="anchor-link" href="#12.-Testing-and-validation">¶</a></h2><p>Run <code>pytest</code> from the repository root. The tests check model calculations against
+hand-calculated examples and exercise the reporting workflows with sample pricing data.</p>
+<p>The example below shows how to run a small GARCH analysis with different pricing data.</p>
 </div>
 </div>
 </div>

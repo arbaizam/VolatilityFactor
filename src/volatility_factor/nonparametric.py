@@ -103,15 +103,6 @@ class NonParametricVar(VarData):
         quantile = returns.quantile(1 - var_p, interpolation="higher")
         return 100 * max(0.0, float(-np.expm1(quantile)))
 
-    @staticmethod
-    def _get_boot_quantile(boot_i: np.ndarray, n_liquidation: int, var_p: float) -> pd.Series:
-        """Arithmetic VaR (decimal) of one bootstrap sample."""
-        df = pd.DataFrame(boot_i)
-        pc_nday = df.rolling(n_liquidation).sum().dropna()
-        var = pc_nday.quantile(q=1 - var_p, interpolation="higher")
-        var = 1 - np.exp(var)
-        return var
-
     def circular_block_bootstrap(
         self, n_liquidation: int, nboot: int = 1000, var_p: float = 0.99, random_seed: int = 1
     ) -> dict[str, Any]:
@@ -133,27 +124,24 @@ class NonParametricVar(VarData):
         random_seed : int
             seed for block selection. Defaults to 1.
         """
-        sample = np.append(self.training_data, self.training_data)
-        sample_size = len(self.training_data)
-        block_size = int(np.floor(np.sqrt(sample_size)))
-        block_n = int(np.ceil(sample_size / block_size))
+        sample = self.training_data.to_numpy().ravel()
+        size = sample.size
+        if not 1 <= n_liquidation <= size or not np.isfinite(sample).all():
+            raise ValueError("Bootstrap requires finite returns covering the liquidation horizon")
+        if nboot < 1 or not 0 < var_p < 1:
+            raise ValueError("Bootstrap requires nboot >= 1 and var_p between 0 and 1")
 
-        sample_block = np.empty([sample_size, block_size])
-        for i in range(sample_size):
-            sample_block[i,] = sample[i : i + block_size]
-
-        random_state = np.random.RandomState(random_seed)
-        boot_index = random_state.randint(sample_size, size=(nboot, block_n))
-        boot_all = sample_block[boot_index]
-        boot_array = boot_all.reshape((nboot, (boot_all.shape[1] * boot_all.shape[2])))[
-            :, :sample_size
-        ]
-
-        quantile_boot_all = np.apply_along_axis(
-            self._get_boot_quantile, axis=1, arr=boot_array, n_liquidation=n_liquidation,
-            var_p=var_p,
-        )
-        quantile_boot_mean = quantile_boot_all.mean() * 100
+        block_size = int(np.sqrt(size))
+        block_count = (size + block_size - 1) // block_size
+        offsets = np.arange(size)[:, None] + np.arange(block_size)
+        blocks = sample[offsets % size]
+        starts = np.random.RandomState(random_seed).randint(size, size=(nboot, block_count))
+        cumulative = np.zeros(size + 1)
+        losses = np.empty(nboot)
+        for i, draw in enumerate(starts):
+            np.cumsum(blocks[draw].ravel()[:size], out=cumulative[1:])
+            changes = cumulative[n_liquidation:] - cumulative[:-n_liquidation]
+            losses[i] = -np.expm1(np.quantile(changes, 1 - var_p, method="higher"))
 
         return {
             "Tickers": self.ticker_description,
@@ -164,5 +152,5 @@ class NonParametricVar(VarData):
             "VaRp": str(round(var_p * 100)) + "Q",
             "NDays": n_liquidation,
             "BootstrapReplications": nboot,
-            "VaR": quantile_boot_mean,
+            "VaR": 100 * losses.mean(),
         }

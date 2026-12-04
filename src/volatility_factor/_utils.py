@@ -22,10 +22,13 @@ def validate_date(value: Any, name: str, *, optional: bool = False) -> str | Non
         if optional:
             return None
         raise ValueError(f"{name} is required (YYYY-MM-DD)")
-    if isinstance(value, (pd.Timestamp, _dt.date)):
-        return pd.Timestamp(value).strftime("%Y-%m-%d")
-    if isinstance(value, str) and _DATE_RE.match(value):
-        return value
+    if isinstance(value, _dt.date) and value is not pd.NaT:
+        return value.isoformat()[:10]
+    if isinstance(value, str) and _DATE_RE.fullmatch(value):
+        try:
+            return _dt.date.fromisoformat(value).isoformat()
+        except ValueError:
+            pass
     suffix = "None or " if optional else ""
     raise ValueError(f"{name} must be {suffix}a date string formatted as YYYY-MM-DD; got {value!r}")
 

@@ -101,10 +101,8 @@ class PricingData:
 
     def rows(self, tickers: Sequence[str]) -> pd.DataFrame:
         """Rows for ``tickers`` (a copy with a fresh RangeIndex)."""
-        missing = [t for t in tickers if t not in set(self.tickers)]
-        if missing:
-            raise KeyError(f"Tickers not found in pricing data ({self.source}): {missing}")
-        return self._frame[self._frame["Ticker"].isin(tickers)].copy().reset_index(drop=True)
+        selected = self._resolve_tickers(tickers)
+        return self._frame[self._frame["Ticker"].isin(selected)].reset_index(drop=True)
 
     def filter(
         self,
@@ -183,7 +181,8 @@ class PricingData:
         if tickers is None:
             return list(self.tickers)
         tickers = [tickers] if isinstance(tickers, str) else list(tickers)
-        missing = [t for t in tickers if t not in set(self.tickers)]
+        available = set(self.tickers)
+        missing = [t for t in tickers if t not in available]
         if missing:
             raise KeyError(f"Tickers not found in pricing data ({self.source}): {missing}")
         return tickers

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
-from volatility_factor.results import _melt_arithmetic_var
+from volatility_factor._utils import date_window
+from volatility_factor.results import BATCH_VAR_COLUMNS
 
 if TYPE_CHECKING:
     from volatility_factor.data import Factor
@@ -73,26 +75,67 @@ def var_for_factor(var_file: VaRFile, factor_id: str, ndays: int) -> float:
         raise ValueError(f"VaR CSV has no threshold for {factor_id!r} at {ndays} days") from None
 
 
-def factor_thresholds(
-    factors: Mapping[str, Factor], var_file: VaRFile, ndays: int | None = None
-) -> Iterator[VaRThreshold]:
-    """Resolve relevant CSV rows to the configured portfolios in file order."""
-    for (factor_id, horizon), value in read_var_file(var_file).items():
-        if ndays is not None and horizon != ndays:
+def file_thresholds(var_file: VaRFile) -> Iterator[tuple[VaRThreshold, tuple[str, str], str, float]]:
+    """Read the shared long CSV/Parquet layout and yield validated thresholds."""
+    path = Path(var_file)
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    elif suffix == ".parquet":
+        frame = pd.read_parquet(path)
+    else:
+        raise ValueError("A batch VaR file must be CSV or Parquet")
+    missing = [column for column in BATCH_VAR_COLUMNS if column not in frame]
+    if missing:
+        raise ValueError(f"VaR file {path} is missing required columns: {', '.join(missing)}")
+
+    for number, row in enumerate(frame[list(BATCH_VAR_COLUMNS)].itertuples(index=False), 1):
+        try:
+            factor_id = _required_text(row.Volatility_Factor_ID, "Volatility_Factor_ID")
+            tickers = tuple(part.strip() for part in _required_text(row.Tickers, "Tickers").split(";"))
+            if not all(tickers) or len(set(tickers)) != len(tickers):
+                raise ValueError("Tickers must contain unique, nonempty ticker symbols")
+            weights = None
+            if not pd.isna(row.Weights) and str(row.Weights).strip():
+                weights = tuple(map(float, str(row.Weights).split(";")))
+                if len(weights) != len(tickers) or not np.isfinite(weights).all():
+                    raise ValueError("Weights must contain one finite number per ticker")
+                if not np.isclose(sum(weights), 1.0):
+                    raise ValueError("Weights must add to one")
+            horizon = float(row.NDays)
+            if not horizon.is_integer() or horizon < 1:
+                raise ValueError("NDays must be a positive integer")
+            confidence = _required_text(row.VaRQ, "VaRQ")
+            level = float(confidence[:-1]) if confidence.endswith("Q") else float("nan")
+            if not 0 < level < 100:
+                raise ValueError("VaRQ must be a confidence such as 95Q")
+            value = float(row.VaR)
+            if not np.isfinite(value):
+                raise ValueError("VaR must be a finite arithmetic percentage")
+            window = date_window((row.ForecastStart, row.ForecastEnd))
+            method = _required_text(row.Method, "Method")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid VaR row {number} in {path}: {exc}") from exc
+        yield VaRThreshold(factor_id, tickers, weights, int(horizon), value), window, method, level
+
+
+def _required_text(value: object, column: str) -> str:
+    """Read a nonempty text field without silently converting missing values."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{column} must be a nonempty string")
+    return value.strip()
+
+
+def monitoring_thresholds(var_file: VaRFile, var_level: float) -> dict[tuple[str, int], VaRThreshold]:
+    """Select one confidence and require an unambiguous threshold per factor and horizon."""
+    selected = {}
+    for threshold, _, _, percent in file_thresholds(var_file):
+        if not np.isclose(percent, 100 * var_level, rtol=0, atol=1e-9):
             continue
-        if factor_id not in factors:
-            raise ValueError(f"VaR CSV ID {factor_id!r} is absent from the supplied factors")
-        yield VaRThreshold.for_factor(factor_id, factors[factor_id], horizon, value)
-
-
-def wide_thresholds(results: pd.DataFrame) -> Iterator[tuple[VaRThreshold, tuple[str, str], str, float]]:
-    """Yield each wide result's thresholds with forecast window, method and confidence percent."""
-    for row in _melt_arithmetic_var(results).itertuples(index=False):
-        threshold = VaRThreshold(
-            row.Volatility_Factor_ID, tuple(str(row.Tickers).split(";")),
-            None if row.Weights is None else tuple(map(float, str(row.Weights).split(";"))),
-            int(row.NDays), row.VaR,
-        )
-        window = (pd.to_datetime(row.ForecastStart).strftime("%Y-%m-%d"),
-                  pd.to_datetime(row.ForecastEnd).strftime("%Y-%m-%d"))
-        yield threshold, window, row.Method, int(row.VaRQ.rsplit("_", 1)[-1])
+        key = (threshold.factor_id, threshold.ndays)
+        if key in selected:
+            raise ValueError(f"Multiple VaR thresholds for {key} at {percent:g}Q. Use one run per file.")
+        selected[key] = threshold
+    if not selected:
+        raise ValueError(f"The VaR file has no thresholds at {100 * var_level:g}Q")
+    return selected

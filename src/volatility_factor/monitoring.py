@@ -15,7 +15,7 @@ import pandas as pd
 import scipy.stats
 
 from volatility_factor._utils import date_window
-from volatility_factor._var_inputs import VaRFile, VaRThreshold, factor_thresholds, var_for_factor
+from volatility_factor._var_inputs import VaRFile, VaRThreshold, monitoring_thresholds
 from volatility_factor.backtesting import VarBacktest, log_likelihood_test
 from volatility_factor.data import DataLike, Factor, VarData, get_data
 from volatility_factor.garch import DEFAULT_GARCH_SHOCKS, GarchShockSettings, GarchSim
@@ -163,9 +163,10 @@ def f_test_report(
 def drawdown_report(
     windows: Mapping[int, Window],
     *,
-    factors: Mapping[str, Factor],
+    factors: Mapping[str, Factor] | None = None,
     data: DataLike,
     var_file: VaRFile | None = None,
+    var_level: float = 0.95,
 ) -> pd.DataFrame:
     """Report the worst observed 10-day log return for each factor and quarter.
 
@@ -177,12 +178,14 @@ def drawdown_report(
     windows : mapping of int to tuple of str
         Quarter labels and their inclusive observation dates.
     factors : mapping of str to Factor
-        Factor definitions.
+        Factor definitions for a report without a VaR file.
     data : DataLike
         Pricing data.
     var_file : str or path-like, optional
-        Report the IDs with 10-day thresholds in the CSV and compare each
+        Report the IDs with 10-day thresholds in the CSV or Parquet file and compare each
         arithmetic drawdown with its VaR.
+    var_level : float, optional
+        Confidence level to select from the VaR file, expressed as a fraction.
 
     Returns
     -------
@@ -200,14 +203,18 @@ def drawdown_report(
         "NDays", "Observations", "Worst 10-Day Log Return", "Realized 10-Day Log Loss",
         "Worst 10-Day Arithmetic Drawdown", "Drawdown Start", "Drawdown End",
     ]
-    selected_factors = (
-        ((factor_id, factor.tickers, factor.weights, None)
-         for factor_id, factor in factors.items() if ndays in factor.ndays)
-        if var_file is None
-        else ((item.factor_id, item.tickers, item.weights, item.value)
-              for item in factor_thresholds(factors, var_file, ndays))
-    )
-    if var_file is not None:
+    if var_file is None:
+        if factors is None:
+            raise ValueError("factors are required without a VaR file")
+        selected_factors = (
+            (factor_id, factor.tickers, factor.weights, None)
+            for factor_id, factor in factors.items() if ndays in factor.ndays
+        )
+    else:
+        selected_factors = (
+            (item.factor_id, item.tickers, item.weights, item.value)
+            for item in monitoring_thresholds(var_file, var_level).values() if item.ndays == ndays
+        )
         columns.extend(["VaR", "VaR Exceeded"])
     rows = []
     for factor_id, tickers, weights, threshold in selected_factors:
@@ -331,7 +338,7 @@ def exception_report(
     var_level: float = 0.95,
     method: VaRMethod = "garch",
     shocks: GarchShockSettings = DEFAULT_GARCH_SHOCKS,
-    factors: Mapping[str, Factor],
+    factors: Mapping[str, Factor] | None = None,
     data: DataLike,
     var_file: VaRFile | None = None,
     use_factor_weights: bool = True,
@@ -350,20 +357,20 @@ def exception_report(
     start_vals : sequence, optional
         ``(start, quantile)`` or ``(start, end, quantile)``. Defaults to the final fitted state.
     ndays : int or sequence of int, optional
-        Liquidation horizons to include. By default use every horizon in the CSV,
+        Liquidation horizons to include. By default use every horizon in the VaR file,
         or the configured horizons plus one-day monitoring.
     horizon1, horizon2, nsims : int, optional
         Simulation inputs for GARCH thresholds.
     var_level : float
         Confidence level for VaR and the expected exception rate.
     method : {"garch", "historical"}
-        Calculation to use when there is no VaR CSV.
+        Calculation to use when there is no VaR file.
     factors : mapping of str to Factor
-        Factor definitions.
+        Factor definitions when estimating monitoring VaR.
     data : DataLike
         Prices used to calculate realized changes.
     var_file : str or path-like, optional
-        CSV of ID, NDays and VaR. Values are arithmetic percentages.
+        CSV or Parquet in the batch backtesting layout.
     use_factor_weights : bool
         Use configured weights for backtesting. Set False to use equal weights.
 
@@ -379,8 +386,8 @@ def exception_report(
     data = get_data(data)
 
     if var_file is None:
-        if sample_window is None:
-            raise ValueError("sample_window is required when calculating monitoring VaR")
+        if sample_window is None or factors is None:
+            raise ValueError("sample_window and factors are required when calculating monitoring VaR")
         sample_window = date_window(sample_window)
         thresholds = (
             VaRThreshold.for_factor(factor_id, factor, horizon, _monitoring_var(
@@ -394,7 +401,7 @@ def exception_report(
         )
     else:
         thresholds = (
-            threshold for threshold in factor_thresholds(factors, var_file)
+            threshold for threshold in monitoring_thresholds(var_file, var_level).values()
             if windows and (selected is None or threshold.ndays in selected)
         )
 
@@ -458,7 +465,7 @@ def shortfall_report(
     window : tuple of str
         Inclusive observation dates.
     factor_id : str, optional
-        ID in the supplied factors. Required when reading a VaR CSV.
+        ID in the supplied factors or VaR file. Required when reading a VaR file.
     tickers : str or sequence of str, optional
         Raw tickers for an ad hoc calculation. Supply either ``factor_id`` or ``tickers``.
     sample_window : tuple of str, optional
@@ -466,9 +473,9 @@ def shortfall_report(
     start_vals : sequence, optional
         ``(start, quantile)`` or ``(start, end, quantile)``. Defaults to the final fitted state.
     method : {"garch", "historical"}
-        Calculation to use when there is no VaR CSV.
+        Calculation to use when there is no VaR file.
     var_file : str or path-like, optional
-        CSV providing the factor's threshold for the requested horizon.
+        CSV or Parquet providing the threshold at the requested horizon and confidence.
 
     Returns
     -------
@@ -478,19 +485,15 @@ def shortfall_report(
     start, end = date_window(window)
     if (factor_id is None) == (tickers is None):
         raise ValueError("Supply either factor_id or tickers")
-    if var_file is not None and factor_id is None:
-        raise ValueError("A VaR CSV requires a configured factor_id")
     data = get_data(data)
-    if factor_id is not None:
-        if factors is None:
-            raise ValueError("factors are required when supplying a factor_id")
-        factor = factors[factor_id]
-        tickers = factor.tickers
-        if weights is None:
-            weights = factor.weights
-    assert tickers is not None
-
     if var_file is None:
+        if factor_id is not None:
+            if factors is None:
+                raise ValueError("factors are required when supplying a factor_id without a VaR file")
+            factor = factors[factor_id]
+            tickers = factor.tickers
+            if weights is None:
+                weights = factor.weights
         if sample_window is None:
             raise ValueError("sample_window is required when calculating monitoring VaR")
         value = _monitoring_var(
@@ -499,8 +502,16 @@ def shortfall_report(
             var_level=var_level, data=data, method=method, shocks=shocks,
         )
     else:
-        assert factor_id is not None
-        value = var_for_factor(var_file, factor_id, ndays)
+        if factor_id is None:
+            raise ValueError("A VaR file requires a factor_id")
+        threshold = monitoring_thresholds(var_file, var_level).get((factor_id, ndays))
+        if threshold is None:
+            raise ValueError(
+                f"VaR file has no threshold for {factor_id!r} at {ndays} days and {100 * var_level:g}Q"
+            )
+        tickers, value = threshold.tickers, threshold.value
+        if weights is None:
+            weights = threshold.weights
 
     bt = VarBacktest(
         tickers, ndays, weights=weights, start_date=start, end_date=end,

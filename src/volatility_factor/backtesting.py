@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -12,9 +12,9 @@ import pandas as pd
 import scipy.stats
 from scipy.special import xlog1py, xlogy
 
-from volatility_factor._utils import date_window, validate_date
-from volatility_factor._var_inputs import VaRFile, factor_thresholds, wide_thresholds
-from volatility_factor.data import DataLike, Factor, VarData, get_data
+from volatility_factor._utils import validate_date
+from volatility_factor._var_inputs import VaRFile, file_thresholds
+from volatility_factor.data import DataLike, VarData, get_data
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
@@ -346,34 +346,22 @@ class BacktestRun:
 
 
 def run_backtests(
-    results: pd.DataFrame | Sequence[Mapping[str, Any]] | None = None,
+    var_file: VaRFile,
     *,
-    var_file: VaRFile | None = None,
-    forecast_window: tuple[str, str] | None = None,
-    var_level: float = 0.95,
     data: DataLike,
-    factors: Mapping[str, Factor] | None = None,
     converge_rate: float | None = None,
     alpha: float = 0.99,
     pad_incomplete: bool = True,
 ) -> BacktestRun:
-    """Backtest model results or CSV-supplied VaRs over their forecast windows.
+    """Backtest thresholds from a CSV or Parquet file over their forecast windows.
 
     Parameters
     ----------
-    results : pandas.DataFrame or sequence of mappings, optional
-        Wide results with at least ``Volatility_Factor_ID, Tickers, Weights,
-        ForecastStart, ForecastEnd, Method, NDays`` and the ``VaR_*`` columns.
-    var_file : str or path-like, optional
-        CSV with ID, NDays and VaR in arithmetic percent. Each file row is backtested once.
-    forecast_window : tuple of str, optional
-        Inclusive forecast dates. Required when supplying a VaR CSV.
-    var_level : float
-        Confidence level assigned to CSV thresholds for the exception test.
+    var_file : str or path-like
+        One row per threshold with ``Volatility_Factor_ID, Tickers, Weights, NDays,
+        ForecastStart, ForecastEnd, Method, VaRQ, VaR``. VaR is in arithmetic percent.
     data : DataLike
         Pricing data for the backtest.
-    factors : mapping of str to Factor, optional
-        Factor definitions required when reading a VaR CSV.
     converge_rate : float | None
         override the expected exception rate for every VaR quantile.
         By default, each quantile uses its own expected exception rate.
@@ -388,30 +376,16 @@ def run_backtests(
     BacktestRun
         :class:`BacktestRun` with ``detail`` and ``independence`` frames.
     """
-    if (results is None) == (var_file is None):
-        raise ValueError("Supply either results or var_file")
-    if results is not None:
-        wide = results if isinstance(results, pd.DataFrame) else pd.DataFrame.from_records(results)
-        if wide.empty:
-            return BacktestRun(detail=pd.DataFrame(), independence=pd.DataFrame())
-        inputs = wide_thresholds(wide)
-    else:
-        if not 0 < var_level < 1:
-            raise ValueError("var_level must be between 0 and 1")
-        if forecast_window is None:
-            raise ValueError("forecast_window is required when using a VaR CSV")
-        window = date_window(forecast_window)
-        if factors is None:
-            raise ValueError("factors are required when using a VaR CSV")
-        published = list(factor_thresholds(factors, var_file))
-        inputs = ((threshold, window, "CSV", 100 * var_level) for threshold in published)
+    inputs = list(file_thresholds(var_file))
+    if not inputs:
+        return BacktestRun(detail=pd.DataFrame(), independence=pd.DataFrame())
     data = get_data(data)
 
     backtests = {}
     bt_frames = []
     ind_dicts = []
     for threshold, (forecast_start, forecast_end), method_name, level in inputs:
-        varq = f"{level:g}Q"
+        varq = str(level).removesuffix(".0") + "Q"
         rate = (100 - level) / 100 if converge_rate is None else converge_rate
         key = (threshold.factor_id, threshold.tickers, threshold.weights, threshold.ndays,
                forecast_start, forecast_end)
@@ -424,47 +398,41 @@ def run_backtests(
         bt = backtests[key]
         bt.var = threshold.value
 
-        df = pd.DataFrame(data=None, index=bt.price_matrix[forecast_start:forecast_end].index)
+        index = bt.price_matrix.loc[forecast_start:forecast_end].index
         if pad_incomplete:
-            if df.index.empty:
-                df = pd.DataFrame(index=pd.date_range(start=forecast_start, end=forecast_end))
+            if index.empty:
+                index = pd.date_range(start=forecast_start, end=forecast_end)
             else:
                 last_price_date = bt.price_matrix.index.max()
                 window_end = pd.Timestamp(forecast_end)
-                if df.index.max() == last_price_date and last_price_date < window_end:
-                    pad = pd.date_range(start=last_price_date + pd.Timedelta(days=1), end=window_end)
-                    df = pd.concat([df, pd.DataFrame(index=pad)])
+                if index.max() == last_price_date and last_price_date < window_end:
+                    index = index.append(pd.date_range(last_price_date + pd.Timedelta(days=1), window_end))
 
-        ind_test = bt.independence_test(converge_rate=rate, alpha=alpha)
-        ind_test.update({
+        fields = {
             "Volatility_Factor_ID": bt.volatility_factor_id,
             "ForecastStart": forecast_start,
             "ForecastEnd": forecast_end,
             "Method": method_name,
             "NDays": bt.n_liquidation,
             "VaRQ": varq,
-        })
-        ind_dicts.append(ind_test)
+        }
+        ind_test = bt.independence_test(converge_rate=rate, alpha=alpha)
+        ind_dicts.append({**ind_test, **fields})
 
-        if df.index.empty:
+        if index.empty:
             continue
 
-        df["Date"] = df.index
-        df["Volatility_Factor_ID"] = bt.volatility_factor_id
-        df["ForecastStart"] = forecast_start
-        df["ForecastEnd"] = forecast_end
-        df["Method"] = method_name
-        df["NDays"] = bt.n_liquidation
-        df["VaRQ"] = varq
-        df["VaR_Pct"] = bt.var_pct
-        df["Price"] = bt.wtd_price
-        df["Pct_Change_Actual"] = bt.nday_price_return
-        df["Breaks"] = bt.break_series
-        df["ShortfallPct"] = bt.shortfall_series
-        decision = ind_test["Independence"]
-        rejected = pd.NA if pd.isna(ind_test["LR_ind"]) else int(decision == "RejectNull")
-        df["RejectNullIndependence"] = pd.Series(rejected, index=df.index, dtype="Int8")
-        bt_frames.append(df)
+        rejected = pd.NA if pd.isna(ind_test["LR_ind"]) else int(ind_test["Independence"] == "RejectNull")
+        bt_frames.append(pd.DataFrame({
+            "Date": index,
+            **fields,
+            "VaR_Pct": bt.var_pct,
+            "Price": bt.wtd_price.iloc[:, 0],
+            "Pct_Change_Actual": bt.nday_price_return,
+            "Breaks": bt.break_series,
+            "ShortfallPct": bt.shortfall_series,
+            "RejectNullIndependence": pd.Series(rejected, index=index, dtype="Int8"),
+        }, index=index))
 
     detail = pd.concat(bt_frames).reset_index(drop=True) if bt_frames else pd.DataFrame()
     return BacktestRun(detail=detail, independence=pd.DataFrame.from_dict(ind_dicts))

@@ -19,6 +19,10 @@ CONFIDENCE_LEVELS = (0.50, 0.75, 0.95, 0.99)
 VaRMethod = Literal["garch", "historical"]
 VAR_COLUMNS = ["VaR_50", "VaR_75", "VaR_95", "VaR_99"]
 LOG_VAR_COLUMNS = ["LogVaR_50", "LogVaR_75", "LogVaR_95", "LogVaR_99"]
+BATCH_VAR_COLUMNS = (
+    "Volatility_Factor_ID", "Tickers", "Weights", "NDays", "ForecastStart", "ForecastEnd",
+    "Method", "VaRQ", "VaR",
+)
 DATE_COLUMNS = [
     "SampleStart",
     "SampleEnd",
@@ -124,13 +128,6 @@ class VaRResult(Mapping[str, Any]):
         return f"VaRResult({body})"
 
 
-def _melt_arithmetic_var(results: pd.DataFrame, *, keep_log_var_99: bool = False) -> pd.DataFrame:
-    """Unpivot the arithmetic VaR columns while preserving row and quantile order."""
-    excluded = [*VAR_COLUMNS, *(LOG_VAR_COLUMNS[:-1] if keep_log_var_99 else LOG_VAR_COLUMNS)]
-    id_cols = [column for column in results.columns if column not in excluded]
-    return results.melt(id_vars=id_cols, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
-
-
 def to_long(results: pd.DataFrame | list[Mapping[str, Any]]) -> pd.DataFrame:
     """Melt wide GARCH results to one row per VaR quantile (the saved ``.parquet`` layout).
 
@@ -138,10 +135,12 @@ def to_long(results: pd.DataFrame | list[Mapping[str, Any]]) -> pd.DataFrame:
     """
     df = pd.DataFrame.from_records(results) if not isinstance(results, pd.DataFrame) else results
     if df.columns.empty:
-        return pd.DataFrame(columns=["VaRQ", "VaR"])
+        return pd.DataFrame(columns=BATCH_VAR_COLUMNS)
     df = df.copy()
     date_cols = [c for c in DATE_COLUMNS if c in df.columns]
     df[date_cols] = df[date_cols].replace("None", None).apply(pd.to_datetime)
-    df = _melt_arithmetic_var(df, keep_log_var_99=True)
+    excluded = [*VAR_COLUMNS, *LOG_VAR_COLUMNS[:-1]]
+    id_cols = [column for column in df.columns if column not in excluded]
+    df = df.melt(id_vars=id_cols, value_vars=VAR_COLUMNS, var_name="VaRQ", value_name="VaR")
     df["VaRQ"] = df["VaRQ"].str[-2:] + "Q"
     return df

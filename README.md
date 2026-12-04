@@ -10,21 +10,30 @@ pip install -e ".[dev]"      # from a clone, for development
 pip install volatility-factor  # once published
 ```
 
-Use Python 3.10–3.13. The package installs the numerical dependencies at the versions used
-for the reference VaR results.
+Use Python 3.10–3.13. The package pins the numerical dependencies for reproducible analyses.
 
 ## Run the notebooks
 
 Start Jupyter from the repository root. [The main VaR notebook](notebooks/volatility_factor_main.ipynb)
-uses [var_specs.yaml](configs/var_specs.yaml) for both GARCH and circular bootstrap. Both models
-share the pricing file, factor IDs, and the `last_sample_date` and `sample_years` in
-`period_settings`. Each model has its own settings and output filenames. Forecast timing belongs
-to the `garch` section.
+uses [var_specs.yaml](configs/var_specs.yaml). The `runs` mapping gives every run an ID. Runs
+share `pricing_data` and `factors`, and each specifies its model, period, settings, and output
+paths. The notebook runs every ID by default. Set `RUN_IDS` to run a subset.
 
-Set `MODEL` in the notebook and run all cells. The YAML can contain just the selected model
-section or both. The notebook's `yaml_parser` validates all supplied sections and returns inputs
-for `load_run(path, model=...)`. Relative paths are resolved from the YAML file's directory. The
-notebook's multi-period recipe changes dates and output paths for each run through `yaml_text`.
+`volatility_factor.yaml_parser.load_runs(path)` validates the whole file and returns a mapping
+by ID. Use `load_run(path, run_id=...)` for one ID. Both functions accept `yaml_text` for ad hoc
+changes, and paths are relative to the YAML file. GARCH always names a CSV or Parquet VaR output
+under `outputs.var`. Circular bootstrap can omit that output and the forecast settings for an Excel-only run.
+
+The installed package includes an example. Copy it to a working directory and point
+`pricing_data` to your pricing file.
+
+```python
+from importlib.resources import files
+from pathlib import Path
+
+example = files("volatility_factor").joinpath("examples").joinpath("var_specs.yaml")
+Path("var_specs.yaml").write_bytes(example.read_bytes())
+```
 
 ## Python API
 
@@ -67,51 +76,46 @@ if not run.results.empty:
 
 ### GARCH starting values and shocks
 
-GARCH ranks starting states using the one-day variance forecast for an index
-or the one-day portfolio volatility forecast for a portfolio. The run's `start_point_window`
-sets the ranking dates. The default `custom_normal` shocks are multiplied
-by √2 for the first five simulated days after the lag. Set `uplift_days: 0` to disable
-the adjustment.
+The [bundled example](src/volatility_factor/examples/var_specs.yaml) shows all four GARCH
+shock types, both bootstrap window rules for each resampling type, and how to disable the
+normal-shock uplift.
 
-```yaml
-garch:
-  start_point_window: ["2024-01-01", "2024-12-31"]
-  start_point_quantile: 0.50
-  shocks:
-    type: custom_normal
-    random_seed: 1
-    uplift_days: 5
-    uplift_multiplier: 1.4142135623730951
-```
+| GARCH setting | Required or default | Meaning |
+|---|---|---|
+| `model` | `garch` | Selects the GARCH model for this run ID. |
+| `period_settings.last_sample_date` | Required | Month-end date that closes the estimation sample. |
+| `period_settings.sample_years` | Required | Positive number of years in the estimation sample. |
+| `period_settings.forecast_months` | Required | Positive number of months in the forecast window. |
+| `period_settings.forecast_lag` | Required | Nonnegative number of calendar months between the sample end and forecast start. |
+| `settings.horizon1` | Required | Nonnegative number of simulated days before the forecast. |
+| `settings.horizon2` | Required | Positive number of simulated forecast days before adding the liquidation-horizon adjustment. |
+| `settings.nsims` | Required | Positive number of simulated paths. |
+| `settings.start_point_window` | Required | Inclusive `[start, end]` dates inside the estimation sample. |
+| `settings.start_point_quantile` | Required | One value from 0 to 1 for ranking fitted starting states. |
+| `settings.shocks.type` | `custom_normal` | Shock method from the table below. |
+| `settings.shocks.random_seed` | `1` | Integer from 0 through 4294967295. |
+| `settings.shocks.uplift_days` | `5` | Number of post-lag days to scale for `custom_normal`. Set to 0 to disable it. |
+| `settings.shocks.uplift_multiplier` | √2 | Positive multiplier for the scaled shocks. |
+| `settings.shocks.bootstrap_window` | Required for fixed-window resampling | Inclusive `[start, end]` dates inside the estimation sample. |
+| `settings.shocks.bootstrap_window_days` | Required for volatility-ranked resampling | Rolling window length, at least two observations. |
+| `settings.shocks.bootstrap_volatility_quantile` | Required for volatility-ranked resampling | Quantile from 0 to 1 of rolling realized volatility. |
+| `settings.shocks.bootstrap_search_window` | Full estimation sample | Inclusive search dates for volatility-ranked resampling. |
+| `outputs.excel`, `outputs.var`, `outputs.qa` | Required | Excel results, a CSV or Parquet threshold file, and an Excel coverage report. |
 
-Use `start_point_window: [start, end]` for a fixed, inclusive starting-state window
-within each estimation sample. For direct simulations and monitoring, pass
-`start_vals=(start, end, quantile)` to select both dates or `(start, quantile)` to
-rank through the estimation sample end. Omitting `start_vals` uses the final fitted state.
+| Shock type | During the lag | During the forecast |
+|---|---|---|
+| `normal` | Normal draws | Normal draws |
+| `custom_normal` | Normal draws | Normal draws with the configured initial uplift |
+| `bootstrap` | Resampled shocks | Resampled shocks |
+| `custom_bootstrap` | Resampled shocks | Normal draws |
 
-Set `type: bootstrap` to resample shocks for the whole path or `type: custom_bootstrap`
-to resample during the lag and draw normal shocks afterward. This example searches 2024
-for a 30-observation window at the 95th percentile of realized volatility.
-Merge these settings into the existing `garch` section for an estimation
-sample that covers 2024.
+For resampling, use either a fixed `bootstrap_window` or the volatility-ranked settings.
+The ranking uses weighted daily log returns for a portfolio, and resampling keeps constituent
+shocks together.
 
-```yaml
-garch:
-  start_point_window: ["2024-10-01", "2024-12-31"]
-  start_point_quantile: 0.50
-  shocks:
-    type: bootstrap
-    random_seed: 1
-    bootstrap_window_days: 30
-    bootstrap_volatility_quantile: 0.95
-    bootstrap_search_window: ["2024-01-01", "2024-12-31"]
-```
-
-Omit `bootstrap_search_window` to search the entire estimation sample. The ranking
-uses weighted daily log returns for a portfolio, and resampling keeps the constituents'
-shocks together. For a fixed bootstrap window, replace the three `bootstrap_` settings
-above with `bootstrap_window: ["2024-07-01", "2024-12-31"]`. Monitoring uses the
-configured shock settings when it calculates GARCH VaR.
+GARCH ranks starting states by their one-day variance forecast for an index or one-day
+volatility forecast for a portfolio. Direct simulations accept `start_vals=(start, end, quantile)`
+or `(start, quantile)` to rank through the sample end. Omitting it uses the final fitted state.
 
 The GARCH Excel workbook includes the configured factor description, arithmetic VaR,
 bootstrap dates, and the starting-state audit fields. `StartingValueStart` and
@@ -172,16 +176,18 @@ src/volatility_factor/
   periods.py        create_periods, stress-window selection
   pipeline.py       Single-period model runs and GARCH result tables
   results.py        VaRResult, to_long, save_results
-  _var_inputs.py    Thresholds from model results and published CSV files
+  _var_inputs.py    Thresholds from published CSV and Parquet files
   backtesting.py    VarBacktest, log_likelihood_test, run_backtests
   monitoring.py     Quarterly F-tests, drawdowns, exception counts and shortfalls
   plotting.py       Plotly charts (every function returns a go.Figure)
-notebooks/          workflows and their shared YAML parser
+  yaml_parser.py    Public loaders for named VaR runs and pricing refresh
+  examples/         Example VaR specifications bundled in the package
+notebooks/          pricing, VaR, backtesting, and monitoring workflows
 configs/            shared VaR specifications, pricing refresh YAML and sample holiday CSV
 data/               combined pricing input
 output/             configured destination for model outputs
 docs/               ProjectOverview.html (executed export of the overview notebook)
-tests/              unit tests, numerical regression tests and their fixtures
+tests/              calculation and workflow tests organized by feature
 ```
 
 ### GARCH fits
@@ -216,51 +222,45 @@ the main notebook writes sample-coverage QA and stops before publishing VaR resu
 
 ### Backtesting and monitoring
 
-Set the dates in the [backtesting notebook](notebooks/backtesting.ipynb) or
-[monitoring notebook](notebooks/monitoring_main.ipynb). Both can calculate VaR
-using GARCH or Historical VaR, or use a CSV with one threshold per factor and
-liquidation horizon.
+The [backtesting notebook](notebooks/backtesting.ipynb) and
+[monitoring notebook](notebooks/monitoring_main.ipynb) read the same CSV or Parquet VaR file.
+Each row supplies one threshold and its portfolio. Separate tickers and weights with semicolons.
+An empty `Weights` field gives equal weights. Use `95Q` for 95% confidence and arithmetic
+percent for `VaR`, so `3.50` means a 3.50% loss threshold.
 
 ```csv
-ID,NDays,VaR
-agy_cmo,1,1.25
-agy_cmo,10,3.50
+Volatility_Factor_ID,Tickers,Weights,NDays,ForecastStart,ForecastEnd,Method,VaRQ,VaR
+agy_cmo,CMOS,1,1,2025-04-01,2026-03-31,Published,95Q,1.25
+agy_cmo,CMOS,1,10,2025-04-01,2026-03-31,Published,95Q,3.50
 ```
-
-All three columns are required. Use IDs from the factor mapping to resolve the tickers and weights. VaR is in arithmetic percent, so
-`3.50` means 3.50%. Duplicate ID and horizon pairs raise an error.
 
 ```python
 import volatility_factor as vf
 from volatility_factor import monitoring
 
 window = ("2025-04-01", "2025-06-30")
-options = {"var_file": "published_var.csv", "factors": factors, "data": data}
-backtests = vf.run_backtests(forecast_window=window, **options)
+options = {"var_file": "published_var.csv", "data": data}
+backtests = vf.run_backtests(**options)
 exceptions = monitoring.exception_report([window], **options)
 shortfalls = monitoring.shortfall_report(window, factor_id="agy_cmo", ndays=10, **options)
 drawdowns = monitoring.drawdown_report({2: window}, **options)
 ```
 
-`exception_report()` accepts one or more observation windows. It reports
-unadjusted counts for one day and includes the independence test and clustering
-adjustment for longer horizons. With a CSV, `drawdown_report()` uses its 10-day
-rows and compares the worst realized arithmetic drawdown to the supplied VaR.
+Backtesting uses the forecast dates and confidence on each row. The notebook includes a recipe
+that generates the VaR files and backtests them in a loop. Monitoring uses its own observation
+windows and selects one confidence through `var_level`. Include 1 in `ndays` when you want
+one-day exceptions. `drawdown_report()` compares ten-day drawdowns with the selected thresholds.
 
-For calculated thresholds, specify the estimation window for monitoring. `shortfall_report()`
-also accepts `tickers=` for an ad hoc calculation.
-Historical VaR uses overlapping observed returns within that window and the
-requested empirical lower-tail quantile. Use `NonParametricVar.historical_var()` for
-one factor or `run_historical_var()` for the configured batch. Batch backtesting also accepts
-previously saved wide results. CSV thresholds default to a 95% confidence
-level for the expected exception rate, adjustable with `var_level`.
+The single-factor `VarBacktest` and `VarData.backtest()` APIs are also available.
+Use `NonParametricVar.historical_var()` for one factor or `run_historical_var()` for a batch.
 
 ```python
 historical = monitoring.exception_report(
     [window], sample_window=sample, method="historical", factors=factors, data=data,
 )
 thresholds = vf.run_historical_var(factors, data=data, sample_window=sample, forecast_window=forecast)
-historical_backtests = vf.run_backtests(thresholds, data=data)
+var_file = vf.save_results(vf.to_long(thresholds), "output/historical_var.parquet")
+historical_backtests = vf.run_backtests(var_file, data=data)
 ```
 
 Plotly charts use the FHLBank Topeka color palette. Negative returns and backtest breaks
@@ -275,14 +275,13 @@ portfolio.plot_price(title="U.S. agency portfolio prices", width=950, height=500
 ## Tests
 
 ```bash
-pytest -m "not regression"   # fast unit tests
-pytest -m regression         # checks against reference outputs
-ruff check src tests notebooks/yaml_parser.py  # lint and docstring checks
+pytest
+ruff check src tests
 ```
 
-The regression suite uses the reference outputs in `tests/fixtures/golden` and the
-price extract in `tests/fixtures/pricing_sample.csv`. Reported VaR must match exactly.
-Unrounded calculations use tight tolerances for differences between numerical libraries.
+Tests use hand-calculated cases for volatility, VaR, and backtesting statistics. The workflow
+tests use the pricing extract in `tests/fixtures/pricing_sample.csv` to estimate thresholds,
+write VaR files, and read them back through the reporting APIs.
 
 To re-run and re-export the overview notebook (needs the `dev` extras):
 

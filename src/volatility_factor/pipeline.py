@@ -13,7 +13,7 @@ from volatility_factor._utils import date_window
 from volatility_factor.data import DataLike, Factor, get_data
 from volatility_factor.garch import DEFAULT_GARCH_SHOCKS, GarchShockSettings, GarchSim
 from volatility_factor.nonparametric import NonParametricVar
-from volatility_factor.results import CONFIDENCE_LEVELS, VAR_COLUMNS, to_long
+from volatility_factor.results import BATCH_VAR_COLUMNS, CONFIDENCE_LEVELS, VAR_COLUMNS, to_long
 
 _GARCH_EXCEL_COLUMNS = [
     "Volatility_Factor_ID", "Tickers", "Description", "SampleStart", "SampleEnd",
@@ -139,10 +139,11 @@ def run_circular_bootstrap(
     *,
     data: DataLike,
     sample_window: tuple[str, str],
+    forecast_window: tuple[str, str] | None = None,
     nboot: int = 10_000,
     var_p: float = 0.99,
 ) -> pd.DataFrame:
-    """Run circular block bootstrap VaR for each factor and horizon on one sample."""
+    """Run circular bootstrap VaR. Supply a forecast window to label a batch VaR file."""
     data = get_data(data)
     sample_start, sample_end = date_window(sample_window)
     rows = []
@@ -153,7 +154,14 @@ def run_circular_bootstrap(
         for nday in factor.ndays:
             result = model.circular_block_bootstrap(n_liquidation=nday, nboot=nboot, var_p=var_p)
             rows.append({**result, "Volatility_Factor_ID": factor_id})
-    return pd.DataFrame.from_records(rows)
+    results = pd.DataFrame.from_records(rows)
+    if forecast_window is not None:
+        start, end = date_window(forecast_window)
+        if results.empty:
+            return pd.DataFrame(columns=BATCH_VAR_COLUMNS)
+        confidence = str(100 * var_p).removesuffix(".0")
+        results = results.assign(ForecastStart=start, ForecastEnd=end, VaRQ=f"{confidence}Q")
+    return results
 
 
 def run_historical_var(

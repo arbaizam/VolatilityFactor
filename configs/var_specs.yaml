@@ -1,35 +1,5 @@
-# Paths are relative to this file. Both models use the same data and sample.
-# Keep the section for the model you want to run. You may also keep both.
+# Paths are relative to this file. Pricing and factors are shared by all runs.
 pricing_data: ../data/pricing_data_combined.csv
-
-period_settings:
-  last_sample_date: "2024-12-31"
-  sample_years: 9
-
-garch:
-  forecast_months: 12
-  forecast_lag: 3
-  horizon1: 63
-  horizon2: 252
-  nsims: 10000
-  start_point_window: ["2024-01-01", "2024-12-31"]
-  start_point_quantile: 0.50
-  shocks:
-    type: custom_normal
-    random_seed: 1
-    uplift_days: 5
-    uplift_multiplier: 1.4142135623730951  # sqrt(2)
-
-  outputs:
-    excel: ../output/combined_vars_2024-12-31.xlsx
-    parquet: ../output/combined_vars_2024-12-31.parquet
-    qa: ../output/QA1_combined_vars_2024-12-31.xlsx
-
-circular_bootstrap:
-  nboot: 10000
-  var_p: 0.99
-  outputs:
-    excel: ../output/cbb_2024-12-31.xlsx
 
 factors:
   G1P0:
@@ -49,3 +19,41 @@ factors:
     tickers: [CMOS]
     ndays: [10, 252]
     description: ICE BofA US Agency CMO Index
+
+runs:
+  garch_2024:
+    model: garch
+    period_settings:
+      last_sample_date: "2024-12-31"
+      sample_years: 9
+      forecast_months: 12
+      forecast_lag: 3
+    settings:
+      horizon1: 63
+      horizon2: 252
+      nsims: 10000
+      start_point_window: ["2024-01-01", "2024-12-31"]
+      start_point_quantile: 0.50
+      shocks:
+        type: custom_normal
+        random_seed: 1
+        uplift_days: 5
+        uplift_multiplier: 1.4142135623730951  # sqrt(2)
+    outputs:
+      excel: ../output/combined_vars_2024-12-31.xlsx
+      var: ../output/combined_vars_2024-12-31.parquet
+      qa: ../output/QA1_combined_vars_2024-12-31.xlsx
+
+  cbs_2024:
+    model: circular_bootstrap
+    period_settings:
+      last_sample_date: "2024-12-31"
+      sample_years: 9
+      forecast_months: 12
+      forecast_lag: 3
+    settings:
+      nboot: 10000
+      var_p: 0.99
+    outputs:
+      excel: ../output/cbb_2024-12-31.xlsx
+      var: ../output/cbb_2024-12-31.parquet
