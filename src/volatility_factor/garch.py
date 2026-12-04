@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from math import isfinite, sqrt
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -15,14 +16,6 @@ from arch.univariate.base import ARCHModelResult
 
 from volatility_factor._kernels import nday_price_sim
 from volatility_factor._utils import date_window, validate_date
-from volatility_factor.config import (
-    BOOTSTRAP_SHOCK_TYPES,
-    DEFAULT_UPLIFT_DAYS,
-    DEFAULT_UPLIFT_MULTIPLIER,
-    SHOCK_TYPES,
-    GarchSettings,
-    GarchShockSettings,
-)
 from volatility_factor.data import VarData
 from volatility_factor.periods import get_stress_range_single
 from volatility_factor.results import VaRResult
@@ -31,6 +24,61 @@ if TYPE_CHECKING:
     import plotly.graph_objects as go
 
 Y_SCALES = (1000, 10000, 100, 10)  # tried in this order until the optimiser converges
+
+
+SHOCK_TYPES = ("normal", "custom_normal", "bootstrap", "custom_bootstrap")
+BOOTSTRAP_SHOCK_TYPES = ("bootstrap", "custom_bootstrap")
+DEFAULT_UPLIFT_DAYS = 5
+DEFAULT_UPLIFT_MULTIPLIER = sqrt(2.0)
+
+
+@dataclass(frozen=True)
+class GarchShockSettings:
+    """Shock distribution, resampling window, uplift and seed for GARCH."""
+
+    shock_type: str = "custom_normal"
+    bootstrap_window: tuple[str, str] | None = None
+    bootstrap_window_days: int | None = None
+    bootstrap_volatility_quantile: float | None = None
+    bootstrap_search_window: tuple[str, str] | None = None
+    uplift_days: int = DEFAULT_UPLIFT_DAYS
+    uplift_multiplier: float = DEFAULT_UPLIFT_MULTIPLIER
+    random_seed: int = 1
+
+    def __post_init__(self) -> None:
+        """Validate settings before a scenario is run."""
+        if self.shock_type not in SHOCK_TYPES:
+            raise ValueError(f"shocks.type must be one of: {', '.join(SHOCK_TYPES)}")
+        uplift_days = self.uplift_days
+        if not isinstance(uplift_days, int) or isinstance(uplift_days, bool) or uplift_days < 0:
+            raise ValueError("shocks.uplift_days must be a nonnegative integer")
+        if not isfinite(self.uplift_multiplier) or self.uplift_multiplier <= 0:
+            raise ValueError("shocks.uplift_multiplier must be finite and positive")
+        seed = self.random_seed
+        if not isinstance(seed, int) or isinstance(seed, bool) or not 0 <= seed < 2**32:
+            raise ValueError("shocks.random_seed must be an integer from 0 through 4294967295")
+
+        days = self.bootstrap_window_days
+        quantile = self.bootstrap_volatility_quantile
+        ranked = any(v is not None for v in (days, quantile, self.bootstrap_search_window))
+        if self.shock_type not in BOOTSTRAP_SHOCK_TYPES:
+            if self.bootstrap_window is not None or ranked:
+                raise ValueError("A bootstrap window requires bootstrap or custom_bootstrap shocks")
+        elif self.bootstrap_window is not None:
+            if ranked:
+                raise ValueError("Supply a fixed bootstrap_window or a volatility-ranked bootstrap window")
+        else:
+            if days is None or quantile is None:
+                raise ValueError(
+                    "Bootstrap shocks need bootstrap_window or both window days and volatility quantile"
+                )
+            if type(days) is not int or days < 2:
+                raise ValueError("shocks.bootstrap_window_days must be an integer of at least 2")
+            if not 0 <= quantile <= 1:
+                raise ValueError("shocks.bootstrap_volatility_quantile must be between 0 and 1")
+
+
+DEFAULT_GARCH_SHOCKS = GarchShockSettings()
 
 
 @dataclass(frozen=True)
@@ -115,7 +163,7 @@ class GarchSim(VarData):
     random_seed : int
         seed for shock generation. Defaults to 1.
     **kwargs
-        Pricing data, config and factor ID passed to :class:`~volatility_factor.data.VarData`.
+        Pricing data and factor metadata passed to :class:`~volatility_factor.data.VarData`.
 
     Examples
     --------
@@ -337,15 +385,8 @@ class GarchSim(VarData):
             )
         return start, end
 
-    def starting_window(self, settings: GarchSettings) -> tuple[str, str]:
-        """Resolve the fixed or trailing window for configured starting values."""
-        if settings.start_point_window is not None:
-            return self._in_sample_window(settings.start_point_window)
-        start = pd.Timestamp(self.sample_end) - pd.offsets.MonthBegin(settings.start_point_lookback_months)
-        return max(start.strftime("%Y-%m-%d"), self.sample_start), self.sample_end
-
     def shock_parameters(self, settings: GarchShockSettings) -> dict[str, Any]:
-        """Resolve configuration to the shock arguments for this sample."""
+        """Resolve shock arguments for this estimation sample."""
         window = settings.bootstrap_window
         if settings.shock_type in BOOTSTRAP_SHOCK_TYPES:
             if window is not None:

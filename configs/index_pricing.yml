@@ -1,0 +1,10 @@
+# Relative paths are resolved from this file. Replace the sample calendar before publishing.
+current_csv: ../data/pricing_data_combined.csv
+holidays: index_holiday_list.csv
+ice_file: null  # One .xlsx path, or null.
+jpm_file: null  # One .csv path, or null.
+override: false
+outputs:
+  review: ../output/pricing_refresh/pricing_data_combined.csv
+  observations: ../output/pricing_refresh/pricing_observations_current.csv
+  coverage: ../output/pricing_refresh/pricing_coverage_proposed.csv

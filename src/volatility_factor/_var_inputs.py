@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
-from volatility_factor.config import Config, FactorConfig
 from volatility_factor.results import _melt_arithmetic_var
+
+if TYPE_CHECKING:
+    from volatility_factor.data import Factor
 
 VaRFile = str | os.PathLike[str]
 
@@ -26,9 +29,9 @@ class VaRThreshold:
     value: float
 
     @classmethod
-    def for_factor(cls, factor: FactorConfig, ndays: int, value: float) -> VaRThreshold:
+    def for_factor(cls, factor_id: str, factor: Factor, ndays: int, value: float) -> VaRThreshold:
         """Attach a configured portfolio and a horizon to an arithmetic VaR."""
-        return cls(factor.volatility_factor_id, factor.tickers, factor.weights, ndays, value)
+        return cls(factor_id, factor.tickers, factor.weights, ndays, value)
 
 
 def read_var_file(var_file: VaRFile) -> dict[tuple[str, int], float]:
@@ -71,16 +74,15 @@ def var_for_factor(var_file: VaRFile, factor_id: str, ndays: int) -> float:
 
 
 def factor_thresholds(
-    config: Config, var_file: VaRFile, ndays: int | None = None
+    factors: Mapping[str, Factor], var_file: VaRFile, ndays: int | None = None
 ) -> Iterator[VaRThreshold]:
     """Resolve relevant CSV rows to the configured portfolios in file order."""
-    factors = config.factors
     for (factor_id, horizon), value in read_var_file(var_file).items():
         if ndays is not None and horizon != ndays:
             continue
         if factor_id not in factors:
-            raise ValueError(f"VaR CSV ID {factor_id!r} is absent from var_settings")
-        yield VaRThreshold.for_factor(factors[factor_id], horizon, value)
+            raise ValueError(f"VaR CSV ID {factor_id!r} is absent from the supplied factors")
+        yield VaRThreshold.for_factor(factor_id, factors[factor_id], horizon, value)
 
 
 def wide_thresholds(results: pd.DataFrame) -> Iterator[tuple[VaRThreshold, tuple[str, str], str, float]]:

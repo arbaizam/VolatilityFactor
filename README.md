@@ -13,44 +13,70 @@ pip install volatility-factor  # once published
 Use Python 3.10–3.13. The package installs the numerical dependencies at the versions used
 for the reference VaR results.
 
-## Quick start
+## Run the notebooks
+
+Start Jupyter from the repository root. [The main VaR notebook](notebooks/volatility_factor_main.ipynb)
+uses [var_specs.yaml](configs/var_specs.yaml) for both GARCH and circular bootstrap. Both models
+share the pricing file, factor IDs, and the `last_sample_date` and `sample_years` in
+`period_settings`. Each model has its own settings and output filenames. Forecast timing belongs
+to the `garch` section.
+
+Set `MODEL` in the notebook and run all cells. The YAML can contain just the selected model
+section or both. The notebook's `yaml_parser` validates all supplied sections and returns inputs
+for `load_run(path, model=...)`. Relative paths are resolved from the YAML file's directory. The
+notebook's multi-period recipe changes dates and output paths for each run through `yaml_text`.
+
+## Python API
+
+Use `Factor` to supply a portfolio by ID, or pass tickers and weights for an ad hoc analysis.
+Pricing data can be a CSV or Parquet path, a DataFrame, or a `PricingData` instance.
+Use long-format rows with `Date, Ticker, Source, Description, Price`. Files loaded by path are
+cached until the file changes.
 
 ```python
 import volatility_factor as vf
 
-# A configured factor, by ID
-model = vf.GarchSim.from_id("agy_cmo", sample_start="2016-01-01", sample_end="2024-12-31")
+data = vf.get_data("data/pricing_data_combined.csv")
+factors = {
+    "agy_cmo": vf.Factor(("CMOS",), (10, 252), description="ICE BofA US Agency CMO Index"),
+    "G6P0[50];G9P0[50]": vf.Factor(("G6P0", "G9P0"), (10, 252), (0.5, 0.5)),
+}
+sample = ("2016-01-01", "2024-12-31")
+forecast = ("2025-04-01", "2026-03-31")
+model = vf.GarchSim.from_id(
+    "agy_cmo", factors=factors, data=data, sample_start=sample[0], sample_end=sample[1],
+)
 res = model.simulate(
     horizon1=63, horizon2=261, ndays=10, nsims=10_000,
-    shock_type="custom_normal", start_vals=("2024-01-01", 0.5),
+    shock_type="custom_normal", start_vals=("2024-01-01", "2024-12-31", 0.50),
 )
-res["VaR_99"]           # read a VaR result by column name
-res.plot_distribution() # Plotly figure
+res["VaR_99"]
+res.plot_distribution()
 
-# Everything in the config, saved to the output folder
-run = vf.run_garch_var()
-run.save()
-backtest = run.backtest()
-backtest.save()
-bootstrap = vf.run_circular_bootstrap()
-bootstrap.save()
+run = vf.run_garch_var(
+    factors, data=data, sample_window=sample, forecast_window=forecast,
+    horizon1=63, horizon2=252, nsims=10_000,
+    start_point_window=("2024-01-01", "2024-12-31"), start_point_quantile=0.50,
+)
+vf.save_results(run.qa, "output/QA1_combined_vars_2024-12-31.xlsx")
+if not run.results.empty:
+    vf.save_results(run.long, "output/combined_vars_2024-12-31.parquet")
 ```
 
-## Configuration and data
+`save_results(frame, path)` writes one table to an explicit `.xlsx`, `.parquet`, or `.csv` path.
 
 ### GARCH starting values and shocks
 
-The batch defaults rank starting states using the one-day variance forecast for an index
-or the one-day portfolio volatility forecast for a portfolio. The ranking covers the last
-12 months of each estimation sample. The default `custom_normal` shocks are multiplied
+GARCH ranks starting states using the one-day variance forecast for an index
+or the one-day portfolio volatility forecast for a portfolio. The run's `start_point_window`
+sets the ranking dates. The default `custom_normal` shocks are multiplied
 by √2 for the first five simulated days after the lag. Set `uplift_days: 0` to disable
 the adjustment.
 
 ```yaml
-garch_settings:
-  # Add these to the existing GARCH settings.
-  start_point_lookback_months: 12
-  start_point_quantiles: [0.50]
+garch:
+  start_point_window: ["2024-01-01", "2024-12-31"]
+  start_point_quantile: 0.50
   shocks:
     type: custom_normal
     random_seed: 1
@@ -66,14 +92,13 @@ rank through the estimation sample end. Omitting `start_vals` uses the final fit
 Set `type: bootstrap` to resample shocks for the whole path or `type: custom_bootstrap`
 to resample during the lag and draw normal shocks afterward. This example searches 2024
 for a 30-observation window at the 95th percentile of realized volatility.
-Merge these settings into the existing `garch_settings` section for an estimation
+Merge these settings into the existing `garch` section for an estimation
 sample that covers 2024.
 
 ```yaml
-garch_settings:
-  number_of_periods: 1
+garch:
   start_point_window: ["2024-10-01", "2024-12-31"]
-  start_point_quantiles: [0.50]
+  start_point_quantile: 0.50
   shocks:
     type: bootstrap
     random_seed: 1
@@ -98,7 +123,7 @@ volatility by `return_scale` to express it in daily log-return units.
 ```python
 import json
 
-row = run.results.iloc[0]  # run from the quick start
+row = run.results.iloc[0]
 starting_values = json.loads(row["StartingValues"])
 for ticker, state in starting_values.items():
     print(ticker, row["StartingValueSelectedDate"], state["volatility"] / state["return_scale"])
@@ -109,115 +134,50 @@ See section 4 and appendices A and B for the dated model specification. The
 and its [Word transcription](docs/GARCH%20Simulation%20-%20Technical%20Documentation%20-%202024-03-06.docx)
 document the methodology underlying the package defaults.
 
-### Config and data lookup
-
-Nothing is read at import time.
-
-| What | Lookup order |
-|---|---|
-| Config | `config=` argument → `vf.set_config()` / `vf.use_config()` → `$VOLFACTOR_CONFIG` → `configs/var_config_volfactor.yml` in the working directory or a parent |
-| Pricing data | `data=` argument → `vf.set_data()` / `vf.use_data()` → `$VOLFACTOR_DATA` → `data_settings.pricing_data` in the config |
-
-Pricing data can be a CSV or parquet path, a DataFrame, or a `PricingData` instance.
-Use long-format rows with `Date, Ticker, Source, Description, Price`.
-Files loaded by path are cached and shared until the file changes.
-
-```python
-with vf.use_data("tests/fixtures/pricing_sample.csv"):
-    vf.VarData("CMOS").plot_rolling_volatility()
-
-cfg = vf.Config.load("configs/var_config_volfactor.yml")
-vf.run_garch_var(cfg, data="other_prices.parquet")
-```
-
-Relative paths in the config file (`pricing_data`, `loc_output`) are relative to the config
-file itself.
-
-Set `description` directly on an index or portfolio entry in `var_settings`. Charts use
-that description when available and otherwise use the vendor descriptions in the pricing file.
-
-```yaml
-var_settings:
-  G1P0:
-    tickers: [G1P0]
-    ndays: [10, 252]
-    weights: None
-    description: ICE BofA 1-3 Year US Agency Index
-```
-
-Use `from_id()` to load a configured factor and its weights. Pass tickers and weights
-directly for an ad hoc analysis. Ad hoc portfolios use vendor labels and have no factor ID.
-
-```python
-configured = vf.VarData.from_id("agy_cmo")
-ad_hoc = vf.VarData("CMOS")
-```
-
-Use `garch_settings` and `var_settings` in the YAML to change simulation settings and factor
-selection. For programmatic configuration, pass a settings mapping to `Config.from_dict()`.
-
 ### Refresh pricing data
 
-The [pricing refresh notebook](notebooks/update_pricing_data.ipynb) walks through downloading,
-reviewing and publishing an update to the combined CSV.
+The [pricing refresh notebook](notebooks/update_pricing_data.ipynb) shows the latest valid
+observation for each vendor and ticker, writes review copies, and publishes the combined CSV
+from local Windows Jupyter.
 
-Use the latest-observation report to see how far the current CSV goes for each ticker
-and source. `LastObservation` is blank for a series without a dated, finite, positive price.
+Set `ice_file` to one ICE workbook and `jpm_file` to one JPM CSV in
+[the pricing YAML](configs/index_pricing.yml). Leave an unused vendor as `null`. The ICE
+header follows the title row. The JPM import reads `Jumbo2.0`.
 
-```python
-current_csv = "data/pricing_data_combined.csv"
-report = vf.PricingData.from_csv(current_csv).latest_observations()
-report.to_csv("pricing_observations.csv", index=False)
-```
-
-The ICE import reads the workbook header after the title row. The JPM import reads
-`Jumbo2.0` from the CSV. Each argument accepts one file or a list of files. Pass your
-pricing calendar YAML with its top-level `holidays` mapping to filter holiday rows. Columbus Day
-and Veterans Day are retained for the four CPI tickers, and the CMO history cutoff
-applies to the incoming files.
-
-```python
-vendor_files = {
-    "ice": ["incoming/ice_prices.xlsx"],
-    "jpm": "incoming/jpm_prices.csv",
-    "holidays": "configs/configs_index_pricing.yaml",
-}
-incoming = vf.prepare_pricing_update(**vendor_files)
-preview = vf.update_pricing_data(current_csv, **vendor_files)
-qa = preview.coverage_report().query("Status == 'Review'")
-
-vf.update_pricing_data(
-    current_csv, **vendor_files, output_file="review/pricing_data_combined.csv"
-)
-```
+The required [holiday CSV](configs/index_holiday_list.csv) has `Year,Holiday,Date` columns.
+It contains sample rows. Before publishing, point `holidays` to the team's network calendar.
+The refresh fails if the file is missing. Columbus Day and Veterans Day are retained for the
+four CPI tickers, and the CMO history cutoff still applies to incoming files.
 
 The update adds new date/ticker pairs and keeps existing observations on overlap.
-Use `override=True` to apply historical revisions with a vendor price. A blank price
-in a vendor file can be included for a new date and ticker, and an existing row takes
-precedence over a blank. Invalid nonblank prices and conflicting vendor rows raise an error.
-Pass the current CSV as `output_file` to publish the update in place.
+Set `override: true` to apply a historical revision with a vendor price. Blank prices
+can be included for a new date and ticker. An existing row takes precedence over a
+blank. Invalid nonblank prices and conflicting vendor rows raise an error.
+
+After reviewing the proposal, set `publish = True`. If the first new valid observation for
+any vendor and ticker is more than three calendar days after its last saved valid observation,
+a Windows dialog asks for approval before replacing the combined CSV.
 
 ## Package layout
 
 ```
 src/volatility_factor/
-  config.py         Config, FactorConfig, GarchSettings; set_config / use_config
-  data.py           VarData factor prices and returns, plus the public PricingData imports
-  _pricing_data.py  PricingData loading, storage and default source resolution
+  data.py           Factor definitions and VarData index and portfolio prices and returns
+  _pricing_data.py  PricingData loading, storage and caching
   _coverage.py      Vendor-calendar, gap and portfolio coverage calculations
-  pricing.py        Vendor file import and publishing of combined price updates
+  pricing.py        Vendor imports, in-memory merges and pricing gap checks
   garch.py          GarchSim, GarchFit (wraps the full arch result)
   _kernels.py       Compiled GARCH simulation kernel
   nonparametric.py  Historical VaR and circular block bootstrap
   periods.py        create_periods, stress-window selection
-  pipeline.py       Config-driven model runs and GARCH exports
-  results.py        VaRResult, to_long
+  pipeline.py       Single-period model runs and GARCH result tables
+  results.py        VaRResult, to_long, save_results
   _var_inputs.py    Thresholds from model results and published CSV files
   backtesting.py    VarBacktest, log_likelihood_test, run_backtests
   monitoring.py     Quarterly F-tests, drawdowns, exception counts and shortfalls
   plotting.py       Plotly charts (every function returns a go.Figure)
-notebooks/          pricing refresh, main run, backtesting, monitoring, ACE factors and overview
-configs/            var_config_volfactor.yml
+notebooks/          workflows and their shared YAML parser
+configs/            shared VaR specifications, pricing refresh YAML and sample holiday CSV
 data/               combined pricing input
 output/             configured destination for model outputs
 docs/               ProjectOverview.html (executed export of the overview notebook)
@@ -230,12 +190,11 @@ Each constituent's fit is a `GarchFit` holding the full `arch` result, so nothin
 be copied out by hand:
 
 ```python
-g = vf.GarchSim.from_id("agy_cmo", sample_start="2016-01-01", sample_end="2024-12-31")
-fit = g.fits["CMOS"]
+fit = model.fits["CMOS"]
 fit.aic, fit.params, fit.summary(), fit.forecast(horizon=5)   # any arch attribute
 fit.yscale, fit.attempts                                       # how it was fitted
-g.summary()                                                    # one row per constituent
-g.residuals, g.conditional_vol, g.std_residuals                # DataFrames
+model.summary()                                                    # one row per constituent
+model.residuals, model.conditional_vol, model.std_residuals                # DataFrames
 ```
 
 ### Price-observation QA
@@ -245,16 +204,15 @@ invalid dates, missing vendor sources, missing or invalid prices, and indices th
 early. Vendor pricing activity determines the expected dates.
 
 ```python
-data = vf.get_data()
 data.coverage_report(start="2016-01-01").query("Status == 'Review'")
 data.gaps("G0BA")                         # each gap for one index
 data.plot_observation_counts(freq="YE")   # coverage heatmap by index and year
-vf.VarData.from_id("G6P0[50];G9P0[50]").coverage_report()  # + dates only one constituent has
+vf.VarData.from_id("G6P0[50];G9P0[50]", factors=factors, data=data).coverage_report()  # + dates only one constituent has
 ```
 
 Portfolio coverage also flags a lack of consecutive aligned prices. The GARCH batch
 records one QA row per failed factor and sample window. If every model is skipped,
-it writes the sample-coverage workbook and raises an error before publishing new VaR results.
+the main notebook writes sample-coverage QA and stops before publishing VaR results.
 
 ### Backtesting and monitoring
 
@@ -265,12 +223,11 @@ liquidation horizon.
 
 ```csv
 ID,NDays,VaR
-G1P0,1,1.25
-G1P0,10,3.50
+agy_cmo,1,1.25
+agy_cmo,10,3.50
 ```
 
-All three columns are required. Use IDs from `var_settings` so the config can
-resolve the tickers and portfolio weights. VaR is in arithmetic percent, so
+All three columns are required. Use IDs from the factor mapping to resolve the tickers and weights. VaR is in arithmetic percent, so
 `3.50` means 3.50%. Duplicate ID and horizon pairs raise an error.
 
 ```python
@@ -278,10 +235,11 @@ import volatility_factor as vf
 from volatility_factor import monitoring
 
 window = ("2025-04-01", "2025-06-30")
-backtests = vf.run_backtests(var_file="published_var.csv", forecast_window=window)
-exceptions = monitoring.exception_report([window], var_file="published_var.csv")
-shortfalls = monitoring.shortfall_report(window, factor_id="G1P0", ndays=10, var_file="published_var.csv")
-drawdowns = monitoring.drawdown_report({2: window}, var_file="published_var.csv")
+options = {"var_file": "published_var.csv", "factors": factors, "data": data}
+backtests = vf.run_backtests(forecast_window=window, **options)
+exceptions = monitoring.exception_report([window], **options)
+shortfalls = monitoring.shortfall_report(window, factor_id="agy_cmo", ndays=10, **options)
+drawdowns = monitoring.drawdown_report({2: window}, **options)
 ```
 
 `exception_report()` accepts one or more observation windows. It reports
@@ -298,9 +256,11 @@ previously saved wide results. CSV thresholds default to a 95% confidence
 level for the expected exception rate, adjustable with `var_level`.
 
 ```python
-sample = ("2016-01-01", "2024-12-31")
-historical = monitoring.exception_report([window], sample_window=sample, method="historical")
-historical_backtests = vf.run_backtests(method="historical")
+historical = monitoring.exception_report(
+    [window], sample_window=sample, method="historical", factors=factors, data=data,
+)
+thresholds = vf.run_historical_var(factors, data=data, sample_window=sample, forecast_window=forecast)
+historical_backtests = vf.run_backtests(thresholds, data=data)
 ```
 
 Plotly charts use the FHLBank Topeka color palette. Negative returns and backtest breaks
@@ -308,7 +268,7 @@ are highlighted in red. Omit `title` to generate a title from the chart data.
 Set `width` and `height` in pixels, or omit `width` to fit the chart to its container.
 
 ```python
-portfolio = vf.VarData.from_id("G6P0[50];G9P0[50]")
+portfolio = vf.VarData.from_id("G6P0[50];G9P0[50]", factors=factors, data=data)
 portfolio.plot_price(title="U.S. agency portfolio prices", width=950, height=500)
 ```
 
@@ -317,7 +277,7 @@ portfolio.plot_price(title="U.S. agency portfolio prices", width=950, height=500
 ```bash
 pytest -m "not regression"   # fast unit tests
 pytest -m regression         # checks against reference outputs
-ruff check src tests         # lint and docstring checks
+ruff check src tests notebooks/yaml_parser.py  # lint and docstring checks
 ```
 
 The regression suite uses the reference outputs in `tests/fixtures/golden` and the

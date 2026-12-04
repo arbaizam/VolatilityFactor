@@ -3,21 +3,15 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
-from datetime import date
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from collections.abc import Mapping
 
 import numpy as np
 import pandas as pd
-import yaml
 
+from volatility_factor._coverage import valid_observations
 from volatility_factor._pricing_data import PRICE_COLUMNS, PricingData
 
 _PricePath = str | os.PathLike
-_PriceFiles = _PricePath | Sequence[_PricePath]
-_Holidays = Mapping[str | date, str] | _PricePath
 _PRICE_KEY = ["Date", "Ticker"]
 _CPI_TICKERS = {"CTCNPI", "CTLCPI", "CTSYPI", "CTWWPI"}
 _CPI_HOLIDAYS = {"Columbus Day", "Veterans Day"}
@@ -27,21 +21,20 @@ _LEGACY_CMO_END = pd.Timestamp("2005-11-01")
 
 def prepare_pricing_update(
     *,
-    ice: _PriceFiles | None = None,
-    jpm: _PriceFiles | None = None,
-    holidays: _Holidays | None = None,
+    holidays: _PricePath,
+    ice: _PricePath | None = None,
+    jpm: _PricePath | None = None,
 ) -> pd.DataFrame:
     """Read raw ICE workbooks and JPM CSVs into the five combined pricing columns.
 
     Parameters
     ----------
-    ice : path or sequence of paths | None
-        An ICE Excel export or a sequence of exports. The header follows one title row.
-    jpm : path or sequence of paths | None
-        A JPM CSV export or a sequence of exports with Date and Jumbo2.0 columns.
-    holidays : mapping or path | None
-        A date-to-name mapping or a YAML file with a top-level holidays mapping.
-        Pass the pricing calendar to remove holiday rows, with the two CPI exceptions.
+    holidays : str or path-like
+        Required holiday CSV with Year, Holiday and Date columns.
+    ice : str or path-like, optional
+        One ICE Excel export. The header follows one title row.
+    jpm : str or path-like, optional
+        One JPM CSV export with Date and Jumbo2.0 columns.
 
     Returns
     -------
@@ -56,10 +49,13 @@ def prepare_pricing_update(
         files contain conflicting rows for a ticker and date.
     """
     calendar = _load_holidays(holidays)
+    for path in (ice, jpm):
+        if path is not None and not isinstance(path, (str, os.PathLike)):
+            raise ValueError("Supply a single ICE path and a single JPM path")
     frames = [
         _normalize_vendor_rows(reader(path), path, calendar)
-        for files, reader in ((ice, _read_ice), (jpm, _read_jpm))
-        for path in _paths(files)
+        for path, reader in ((ice, _read_ice), (jpm, _read_jpm))
+        if path is not None
     ]
     if not frames:
         raise ValueError("Provide at least one ICE workbook or JPM CSV.")
@@ -75,76 +71,46 @@ def prepare_pricing_update(
 
 
 def update_pricing_data(
-    csv_file: _PricePath,
-    *,
-    ice: _PriceFiles | None = None,
-    jpm: _PriceFiles | None = None,
-    holidays: _Holidays | None = None,
-    override: bool = False,
-    output_file: _PricePath | None = None,
+    current: PricingData, incoming: pd.DataFrame, *, override: bool = False
 ) -> PricingData:
-    """Merge raw vendor files with an existing combined pricing CSV.
+    """Merge prepared vendor rows into pricing data in memory.
 
     The key is Date and Ticker. Existing rows win by default. With override enabled,
     an incoming observation with a price replaces the existing row for the same key.
     A blank vendor price cannot replace an existing row.
-
-    Parameters
-    ----------
-    csv_file : str or path-like
-        Existing combined pricing CSV.
-    ice : path or sequence of paths | None
-        ICE Excel export paths, as accepted by :func:`prepare_pricing_update`.
-    jpm : path or sequence of paths | None
-        JPM CSV export paths, as accepted by :func:`prepare_pricing_update`.
-    holidays : mapping or path | None
-        Holiday mapping or pricing calendar YAML.
-    override : bool
-        Apply incoming historical revisions.
-    output_file : str or path-like | None
-        Where to write the complete CSV. Pass csv_file here for an in-place
-        refresh. Omit this argument to assemble the data in memory for review.
-
-    Returns
-    -------
-    PricingData
-        The combined pricing data, ready for observation QA or modeling.
     """
-    incoming = prepare_pricing_update(ice=ice, jpm=jpm, holidays=holidays)
-    source = Path(csv_file).resolve()
-    target = Path(output_file).resolve() if output_file is not None else None
-    text_columns = {column: "string" for column in ("Ticker", "Source", "Description")}
+    existing = current.frame
+    missing_tickers = existing["Ticker"].astype("string").str.strip().fillna("").eq("")
+    if existing["Date"].isna().any() or missing_tickers.any():
+        raise ValueError(f"Combined pricing data has rows without a valid Date or Ticker: {current.source}")
 
-    with _lock_in_place_update(source, target):
-        existing = PricingData.from_csv(
-            source, float_precision="round_trip", dtype={"Price": np.float64, **text_columns}
-        ).frame
-        if existing["Date"].isna().any() or existing["Ticker"].str.strip().fillna("").eq("").any():
-            raise ValueError(f"Combined pricing CSV has rows without a valid Date or Ticker: {source}")
+    existing_keys = pd.MultiIndex.from_arrays([existing["Date"].dt.normalize(), existing["Ticker"]])
+    incoming_keys = pd.MultiIndex.from_frame(incoming[_PRICE_KEY])
+    take_incoming = ~incoming_keys.isin(existing_keys)
+    if override:
+        take_incoming |= incoming["Price"].notna().to_numpy()
+        existing = existing.loc[~existing_keys.isin(incoming_keys[take_incoming])]
 
-        existing_keys = pd.MultiIndex.from_arrays([existing["Date"].dt.normalize(), existing["Ticker"]])
-        incoming_keys = pd.MultiIndex.from_frame(incoming[_PRICE_KEY])
-        take_incoming = ~incoming_keys.isin(existing_keys)
-        if override:
-            take_incoming |= incoming["Price"].notna().to_numpy()
-            existing = existing.loc[~existing_keys.isin(incoming_keys[take_incoming])]
-
-        combined = pd.concat([existing, incoming.loc[take_incoming]], ignore_index=True)
-        pricing = PricingData.from_frame(combined, source=str(target or source))
-        if target is not None:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with TemporaryDirectory(dir=target.parent) as directory:
-                staged = Path(directory) / target.name
-                pricing.frame.to_csv(staged, index=False)
-                staged.replace(target)
-    return pricing
+    combined = pd.concat([existing, incoming.loc[take_incoming]], ignore_index=True)
+    return PricingData.from_frame(combined, source=current.source)
 
 
-def _paths(files: _PriceFiles | None) -> Sequence[_PricePath]:
-    """Treat one path and a sequence of paths the same way."""
-    if files is None:
-        return ()
-    return (files,) if isinstance(files, (str, os.PathLike)) else files
+def pricing_gaps(current: PricingData, proposed: PricingData) -> pd.DataFrame:
+    """Find vendor/ticker gaps greater than three calendar days at the start of new prices."""
+    keys = ["Source", "Ticker"]
+    existing = current.frame.loc[valid_observations(current.frame), keys + ["Date"]].copy()
+    additions = proposed.frame.loc[valid_observations(proposed.frame), keys + ["Date"]].copy()
+    existing["Date"] = existing["Date"].dt.normalize()
+    additions["Date"] = additions["Date"].dt.normalize()
+    last = existing.groupby(keys)["Date"].max().rename("LastSavedDate")
+    candidates = additions.join(last, on=keys)
+    first = (
+        candidates.loc[candidates["Date"] > candidates["LastSavedDate"]]
+        .groupby(keys + ["LastSavedDate"], as_index=False)["Date"].min()
+        .rename(columns={"Date": "FirstNewDate"})
+    )
+    first["GapDays"] = (first["FirstNewDate"] - first["LastSavedDate"]).dt.days
+    return first.loc[first["GapDays"] > 3].reset_index(drop=True)
 
 
 def _vendor_columns(frame: pd.DataFrame, columns: list[str], path: _PricePath) -> pd.DataFrame:
@@ -176,24 +142,18 @@ def _read_jpm(path: _PricePath) -> pd.DataFrame:
     )
 
 
-def _load_holidays(holidays: _Holidays | None) -> dict[pd.Timestamp, str]:
-    """Read named holiday dates from the supplied mapping or YAML section."""
-    if holidays is None:
-        return {}
-    if isinstance(holidays, (str, os.PathLike)):
-        with Path(holidays).open(encoding="utf-8") as handle:
-            config = yaml.safe_load(handle)
-        if not isinstance(config, Mapping) or not isinstance(config.get("holidays"), Mapping):
-            raise ValueError(f"Expected a holidays date-to-name mapping in {holidays}.")
-        holidays = config["holidays"]
-
-    calendar = {}
-    for day, name in holidays.items():
-        parsed = pd.Timestamp(day)
-        if pd.isna(parsed) or not isinstance(name, str) or not name.strip():
-            raise ValueError(f"Invalid holiday date or name: {day!r} = {name!r}")
-        calendar[parsed.normalize()] = name.strip()
-    return calendar
+def _load_holidays(path: _PricePath) -> dict[pd.Timestamp, str]:
+    """Read an explicit holiday CSV and validate its years, names and dates."""
+    table = pd.read_csv(path, dtype=str, keep_default_na=False)
+    if set(table) != {"Year", "Holiday", "Date"} or table.empty:
+        raise ValueError(f"{path} must contain Year, Holiday and Date columns with at least one row.")
+    dates = pd.to_datetime(table["Date"], format="%Y-%m-%d", errors="coerce")
+    names = table["Holiday"].str.strip()
+    if (dates.isna().any() or dates.duplicated().any() or names.eq("").any()
+            or not dates.dt.strftime("%Y").eq(table["Year"]).all()
+            or not dates.dt.strftime("%Y-%m-%d").eq(table["Date"]).all()):
+        raise ValueError(f"{path} has an invalid or duplicate holiday date, name or year.")
+    return dict(zip(dates, names, strict=True))
 
 
 def _normalize_vendor_rows(
@@ -222,21 +182,3 @@ def _normalize_vendor_rows(
     if (price.notna() & (~np.isfinite(price) | price.le(0))).any():
         raise ValueError(f"Vendor export has non-finite or non-positive prices: {path}")
     return rows
-
-
-@contextmanager
-def _lock_in_place_update(source: Path, target: Path | None) -> Iterator[None]:
-    """Prevent concurrent in-place refreshes from overwriting one another."""
-    if source != target:
-        yield
-        return
-
-    lock = source.with_name(f".{source.name}.lock")
-    try:
-        lock.touch(exist_ok=False)
-    except FileExistsError as exc:
-        raise RuntimeError(f"Another pricing update holds {lock}.") from exc
-    try:
-        yield
-    finally:
-        lock.unlink()

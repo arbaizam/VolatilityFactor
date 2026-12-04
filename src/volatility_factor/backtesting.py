@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -16,9 +14,7 @@ from scipy.special import xlog1py, xlogy
 
 from volatility_factor._utils import date_window, validate_date
 from volatility_factor._var_inputs import VaRFile, factor_thresholds, wide_thresholds
-from volatility_factor.config import ConfigLike, get_config
-from volatility_factor.data import DataLike, VarData, get_data
-from volatility_factor.results import VaRMethod
+from volatility_factor.data import DataLike, Factor, VarData, get_data
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
@@ -159,7 +155,7 @@ class VarBacktest(VarData):
         its start. With ``n_liquidation=1`` and prices 100 on 1-Jan and 105 on 2-Jan,
         the 5% change is dated 2-Jan when ``False`` and 1-Jan when ``True``.
     **kwargs
-        Pricing data, config and factor ID passed to :class:`~volatility_factor.data.VarData`.
+        Pricing data and factor metadata passed to :class:`~volatility_factor.data.VarData`.
 
     Examples
     --------
@@ -348,21 +344,6 @@ class BacktestRun:
     detail: pd.DataFrame
     independence: pd.DataFrame
 
-    def save(self, output_file: str | os.PathLike | None = None, config: ConfigLike | None = None) -> None:
-        """Write ``backtesting_detail_<name>.parquet`` and ``independence_tests_<name>.xlsx``.
-
-        ``output_file`` defaults to the config's ``loc_output / output_filename``.
-        """
-        output_file = Path(output_file) if output_file else get_config(config).output_file
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        self.detail.to_parquet(
-            output_file.parent / f"backtesting_detail_{output_file.name}.parquet",
-            compression="snappy",
-        )
-        self.independence.to_excel(
-            output_file.parent / f"independence_tests_{output_file.name}.xlsx", index=False
-        )
-
 
 def run_backtests(
     results: pd.DataFrame | Sequence[Mapping[str, Any]] | None = None,
@@ -370,34 +351,29 @@ def run_backtests(
     var_file: VaRFile | None = None,
     forecast_window: tuple[str, str] | None = None,
     var_level: float = 0.95,
-    method: VaRMethod = "garch",
-    data: DataLike | None = None,
-    config: ConfigLike | None = None,
+    data: DataLike,
+    factors: Mapping[str, Factor] | None = None,
     converge_rate: float | None = None,
     alpha: float = 0.99,
     pad_incomplete: bool = True,
 ) -> BacktestRun:
-    """Backtest configured, saved or CSV-supplied VaRs over their forecast windows.
+    """Backtest model results or CSV-supplied VaRs over their forecast windows.
 
     Parameters
     ----------
     results : pandas.DataFrame or sequence of mappings, optional
         Wide results with at least ``Volatility_Factor_ID, Tickers, Weights,
         ForecastStart, ForecastEnd, Method, NDays`` and the ``VaR_*`` columns.
-        Omit both input arguments to calculate VaR from the config.
     var_file : str or path-like, optional
-        CSV with ID, NDays and VaR in arithmetic percent. The config resolves the
-        factor weights and tickers. Each file row is backtested once.
+        CSV with ID, NDays and VaR in arithmetic percent. Each file row is backtested once.
     forecast_window : tuple of str, optional
         Inclusive forecast dates. Required when supplying a VaR CSV.
     var_level : float
         Confidence level assigned to CSV thresholds for the exception test.
-    method : {"garch", "historical"}
-        Calculation to use when running directly from the config.
-    data : DataLike | None
+    data : DataLike
         Pricing data for the backtest.
-    config : ConfigLike | None
-        Factor and data configuration.
+    factors : mapping of str to Factor, optional
+        Factor definitions required when reading a VaR CSV.
     converge_rate : float | None
         override the expected exception rate for every VaR quantile.
         By default, each quantile uses its own expected exception rate.
@@ -412,32 +388,24 @@ def run_backtests(
     BacktestRun
         :class:`BacktestRun` with ``detail`` and ``independence`` frames.
     """
-    if var_file is None:
-        if results is None:
-            from volatility_factor.pipeline import run_garch_var, run_historical_var
-
-            if method == "garch":
-                results = run_garch_var(config, data, verbose=False).results
-            elif method == "historical":
-                results = run_historical_var(config, data)
-            else:
-                raise ValueError("method must be 'garch' or 'historical'")
+    if (results is None) == (var_file is None):
+        raise ValueError("Supply either results or var_file")
+    if results is not None:
         wide = results if isinstance(results, pd.DataFrame) else pd.DataFrame.from_records(results)
         if wide.empty:
             return BacktestRun(detail=pd.DataFrame(), independence=pd.DataFrame())
         inputs = wide_thresholds(wide)
     else:
-        if results is not None:
-            raise ValueError("Supply either results or var_file")
         if not 0 < var_level < 1:
             raise ValueError("var_level must be between 0 and 1")
         if forecast_window is None:
             raise ValueError("forecast_window is required when using a VaR CSV")
         window = date_window(forecast_window)
-        config = get_config(config)
-        published = list(factor_thresholds(config, var_file))
+        if factors is None:
+            raise ValueError("factors are required when using a VaR CSV")
+        published = list(factor_thresholds(factors, var_file))
         inputs = ((threshold, window, "CSV", 100 * var_level) for threshold in published)
-    data = get_data(data, config)
+    data = get_data(data)
 
     backtests = {}
     bt_frames = []
@@ -451,7 +419,7 @@ def run_backtests(
             backtests[key] = VarBacktest(
                 threshold.tickers, threshold.ndays, weights=threshold.weights,
                 start_date=forecast_start, end_date=forecast_end, var_is_log=False,
-                forward_shift=True, data=data, config=config, volatility_factor_id=threshold.factor_id,
+                forward_shift=True, data=data, volatility_factor_id=threshold.factor_id,
             )
         bt = backtests[key]
         bt.var = threshold.value

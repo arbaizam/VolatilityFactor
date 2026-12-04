@@ -40,7 +40,7 @@ class NonParametricVar(VarData):
         sample_start, sample_end : str
             sample window (``YYYY-MM-DD``).
         **kwargs
-            ``data``, ``config`` or ``volatility_factor_id``.
+            ``data``, ``description`` or ``volatility_factor_id``.
         """
         super().__init__(tickers, weights, **kwargs)
         self.sample_start = sample_start

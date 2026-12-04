@@ -17,9 +17,8 @@ import scipy.stats
 from volatility_factor._utils import date_window
 from volatility_factor._var_inputs import VaRFile, VaRThreshold, factor_thresholds, var_for_factor
 from volatility_factor.backtesting import VarBacktest, log_likelihood_test
-from volatility_factor.config import Config, ConfigLike, FactorConfig, GarchShockSettings, get_config
-from volatility_factor.data import DataLike, VarData, get_data
-from volatility_factor.garch import GarchSim
+from volatility_factor.data import DataLike, Factor, VarData, get_data
+from volatility_factor.garch import DEFAULT_GARCH_SHOCKS, GarchShockSettings, GarchSim
 from volatility_factor.nonparametric import NonParametricVar
 from volatility_factor.results import VaRMethod
 
@@ -81,20 +80,9 @@ class MonitoringPeriods:
             quarters.append((q_start.strftime(fmt), q_end.strftime(fmt)))
         return cls(full=full, start=start, quarters=tuple(quarters))
 
-    @classmethod
-    def from_config(cls, config: ConfigLike | None = None, n_quarters: int = 5) -> MonitoringPeriods:
-        """Use ``garch_settings.last_sample_date`` and ``sample_years``."""
-        g = get_config(config).garch
-        return cls.from_sample_end(g.last_sample_date, g.sample_years, n_quarters)
-
     def quarter(self, k: int) -> Window:
         """The ``k``-th quarter after the sample (1-based)."""
         return self.quarters[k - 1]
-
-
-def _factor_weights(factor: FactorConfig, use_config_weights: bool) -> list[float] | None:
-    """The factor's weights, or ``None`` (equal weights) when not using configured weights."""
-    return factor.weight_list if use_config_weights else None
 
 
 # --------------------------------------------------------------------------- #
@@ -108,7 +96,7 @@ def f_monitor(
     alpha: float = 0.99,
     *,
     weights: Sequence[float] | None = None,
-    data: DataLike | None = None,
+    data: DataLike,
 ) -> dict[str, float]:
     """F-statistics comparing out-of-sample variance with in-sample variance.
 
@@ -141,29 +129,28 @@ def f_test_report(
     quarters: Iterable[int] = (1, 2, 3),
     *,
     alpha: float = 0.99,
-    config: ConfigLike | None = None,
-    data: DataLike | None = None,
-    use_config_weights: bool = True,
+    factors: Mapping[str, Factor],
+    data: DataLike,
+    use_factor_weights: bool = True,
 ) -> pd.DataFrame:
     """F-statistics for every configured factor and quarter (columns prefixed by quarter).
 
     Parameters
     ----------
-    use_config_weights : bool
+    use_factor_weights : bool
         weight portfolios as configured; ``False`` uses equal
         weights.
     """
-    cfg = get_config(config)
-    data = get_data(data, cfg)
+    data = get_data(data)
     frames = []
     for qtr in quarters:
         results = []
-        for factor in cfg.factors.values():
+        for factor_id, factor in factors.items():
             stats = f_monitor(
-                factor.ticker_list, periods.full, periods.start, periods.quarter(qtr), alpha,
-                weights=_factor_weights(factor, use_config_weights), data=data,
+                factor.tickers, periods.full, periods.start, periods.quarter(qtr), alpha,
+                weights=factor.weights if use_factor_weights else None, data=data,
             )
-            results.append({"ID": factor.volatility_factor_id, **stats})
+            results.append({"ID": factor_id, **stats})
         df = pd.DataFrame.from_dict(results)
         df.columns = [str(qtr) + col if col != "ID" else col for col in df.columns]
         frames.append(df.set_index("ID"))
@@ -176,8 +163,8 @@ def f_test_report(
 def drawdown_report(
     windows: Mapping[int, Window],
     *,
-    config: ConfigLike | None = None,
-    data: DataLike | None = None,
+    factors: Mapping[str, Factor],
+    data: DataLike,
     var_file: VaRFile | None = None,
 ) -> pd.DataFrame:
     """Report the worst observed 10-day log return for each factor and quarter.
@@ -189,10 +176,10 @@ def drawdown_report(
     ----------
     windows : mapping of int to tuple of str
         Quarter labels and their inclusive observation dates.
-    config : ConfigLike | None
-        factor configuration. Defaults to the active config.
-    data : DataLike | None
-        pricing data. Defaults to the configured source.
+    factors : mapping of str to Factor
+        Factor definitions.
+    data : DataLike
+        Pricing data.
     var_file : str or path-like, optional
         Report the IDs with 10-day thresholds in the CSV and compare each
         arithmetic drawdown with its VaR.
@@ -206,25 +193,24 @@ def drawdown_report(
         observations and blank loss measures and dates.
     """
     quarter_windows = {quarter: date_window(window) for quarter, window in windows.items()}
-    cfg = get_config(config)
-    data = get_data(data, cfg)
+    data = get_data(data)
     ndays = 10
     columns = [
         "Volatility_Factor_ID", "Tickers", "Weights", "Quarter", "Monitoring Start", "Monitoring End",
         "NDays", "Observations", "Worst 10-Day Log Return", "Realized 10-Day Log Loss",
         "Worst 10-Day Arithmetic Drawdown", "Drawdown Start", "Drawdown End",
     ]
-    factors = (
-        ((factor.volatility_factor_id, factor.tickers, factor.weights, None)
-         for factor in cfg.factors.values() if ndays in factor.ndays)
+    selected_factors = (
+        ((factor_id, factor.tickers, factor.weights, None)
+         for factor_id, factor in factors.items() if ndays in factor.ndays)
         if var_file is None
         else ((item.factor_id, item.tickers, item.weights, item.value)
-              for item in factor_thresholds(cfg, var_file, ndays))
+              for item in factor_thresholds(factors, var_file, ndays))
     )
     if var_file is not None:
         columns.extend(["VaR", "VaR Exceeded"])
     rows = []
-    for factor_id, tickers, weights, threshold in factors:
+    for factor_id, tickers, weights, threshold in selected_factors:
         backtest = VarBacktest(tickers, ndays, weights=weights, data=data)
         returns = backtest.nday_log_return
         price_dates = backtest.log_price_matrix.index.sort_values()
@@ -276,13 +262,13 @@ def _monitoring_var(
     sample_window: Window,
     start_vals: Sequence[str | float] | None,
     *,
-    horizon1: int | None,
-    horizon2: int | None,
-    nsims: int | None,
+    horizon1: int,
+    horizon2: int,
+    nsims: int,
     var_level: float,
-    data: DataLike | None,
+    data: DataLike,
     method: VaRMethod,
-    config: Config | None,
+    shocks: GarchShockSettings,
 ) -> float:
     """Estimate VaR over the supplied monitoring sample.
 
@@ -316,14 +302,7 @@ def _monitoring_var(
         return model.historical_var(ndays, var_level)
     if method != "garch":
         raise ValueError("method must be 'garch' or 'historical'")
-    settings = config.raw.get("garch_settings", {}) if config is not None else {}
-    horizon1 = int(settings.get("horizon1", 63)) if horizon1 is None else horizon1
-    horizon2 = int(settings.get("horizon2", 252)) if horizon2 is None else horizon2
-    nsims = int(settings.get("nsims", 10_000)) if nsims is None else nsims
-    shocks = GarchShockSettings.from_dict(settings.get("shocks") or {})
-    model = GarchSim(
-        tickers, weights, *sample_window, data=data, config=config, random_seed=shocks.random_seed,
-    )
+    model = GarchSim(tickers, weights, *sample_window, data=data, random_seed=shocks.random_seed)
     result = model.simulate(
         horizon1=horizon1, horizon2=horizon2 + ndays - 1, ndays=ndays, nsims=nsims,
         start_vals=start_vals, **model.shock_parameters(shocks),
@@ -346,15 +325,16 @@ def exception_report(
     sample_window: Window | None = None,
     start_vals: Sequence[str | float] | None = None,
     ndays: int | Sequence[int] | None = None,
-    horizon1: int | None = None,
-    horizon2: int | None = None,
-    nsims: int | None = None,
+    horizon1: int = 63,
+    horizon2: int = 252,
+    nsims: int = 10_000,
     var_level: float = 0.95,
     method: VaRMethod = "garch",
-    config: ConfigLike | None = None,
-    data: DataLike | None = None,
+    shocks: GarchShockSettings = DEFAULT_GARCH_SHOCKS,
+    factors: Mapping[str, Factor],
+    data: DataLike,
     var_file: VaRFile | None = None,
-    use_config_weights: bool = True,
+    use_factor_weights: bool = True,
 ) -> pd.DataFrame:
     """Count exceptions by factor, liquidation horizon and requested window.
 
@@ -373,18 +353,18 @@ def exception_report(
         Liquidation horizons to include. By default use every horizon in the CSV,
         or the configured horizons plus one-day monitoring.
     horizon1, horizon2, nsims : int, optional
-        Simulation overrides. Defaults come from the config.
+        Simulation inputs for GARCH thresholds.
     var_level : float
         Confidence level for VaR and the expected exception rate.
     method : {"garch", "historical"}
         Calculation to use when there is no VaR CSV.
-    config : ConfigLike, optional
-        Factor and pricing configuration.
-    data : DataLike, optional
+    factors : mapping of str to Factor
+        Factor definitions.
+    data : DataLike
         Prices used to calculate realized changes.
     var_file : str or path-like, optional
         CSV of ID, NDays and VaR. Values are arithmetic percentages.
-    use_config_weights : bool
+    use_factor_weights : bool
         Use configured weights for backtesting. Set False to use equal weights.
 
     Returns
@@ -396,26 +376,25 @@ def exception_report(
         raise ValueError("var_level must be between 0 and 1")
     windows = tuple(date_window(window) for window in windows)
     selected = {ndays} if isinstance(ndays, int) else None if ndays is None else set(ndays)
-    cfg = get_config(config)
-    data = get_data(data, cfg)
+    data = get_data(data)
 
     if var_file is None:
         if sample_window is None:
             raise ValueError("sample_window is required when calculating monitoring VaR")
         sample_window = date_window(sample_window)
         thresholds = (
-            VaRThreshold.for_factor(factor, horizon, _monitoring_var(
+            VaRThreshold.for_factor(factor_id, factor, horizon, _monitoring_var(
                 factor.tickers, factor.weights, horizon, sample_window, start_vals,
                 horizon1=horizon1, horizon2=horizon2, nsims=nsims,
-                var_level=var_level, data=data, method=method, config=cfg,
+                var_level=var_level, data=data, method=method, shocks=shocks,
             ))
-            for factor in cfg.factors.values()
+            for factor_id, factor in factors.items()
             for horizon in dict.fromkeys((1, *factor.ndays))
             if windows and (selected is None or horizon in selected)
         )
     else:
         thresholds = (
-            threshold for threshold in factor_thresholds(cfg, var_file)
+            threshold for threshold in factor_thresholds(factors, var_file)
             if windows and (selected is None or threshold.ndays in selected)
         )
 
@@ -428,7 +407,7 @@ def exception_report(
         horizon = threshold.ndays
         for start, end in windows:
             bt = VarBacktest(
-                threshold.tickers, horizon, weights=threshold.weights if use_config_weights else None,
+                threshold.tickers, horizon, weights=threshold.weights if use_factor_weights else None,
                 start_date=start, end_date=end, var=threshold.value, var_is_log=False, data=data,
             )
             total = bt.exceptions
@@ -462,13 +441,14 @@ def shortfall_report(
     weights: Sequence[float] | None = None,
     ndays: int = 10,
     start_vals: Sequence[str | float] | None = None,
-    horizon1: int | None = None,
-    horizon2: int | None = None,
-    nsims: int | None = None,
+    horizon1: int = 63,
+    horizon2: int = 252,
+    nsims: int = 10_000,
     var_level: float = 0.95,
     method: VaRMethod = "garch",
-    config: ConfigLike | None = None,
-    data: DataLike | None = None,
+    shocks: GarchShockSettings = DEFAULT_GARCH_SHOCKS,
+    factors: Mapping[str, Factor] | None = None,
+    data: DataLike,
     var_file: VaRFile | None = None,
 ) -> pd.DataFrame:
     """Report daily VaR shortfalls over the requested observation window.
@@ -478,7 +458,7 @@ def shortfall_report(
     window : tuple of str
         Inclusive observation dates.
     factor_id : str, optional
-        ID from ``var_settings``. Required when reading a VaR CSV.
+        ID in the supplied factors. Required when reading a VaR CSV.
     tickers : str or sequence of str, optional
         Raw tickers for an ad hoc calculation. Supply either ``factor_id`` or ``tickers``.
     sample_window : tuple of str, optional
@@ -500,18 +480,15 @@ def shortfall_report(
         raise ValueError("Supply either factor_id or tickers")
     if var_file is not None and factor_id is None:
         raise ValueError("A VaR CSV requires a configured factor_id")
-    try:
-        cfg = get_config(config)
-    except FileNotFoundError:
-        if config is not None or factor_id is not None:
-            raise
-        cfg = None
-    data = get_data(data, cfg)
-    if factor_id is not None and cfg is not None:
-        factor = cfg.factor(factor_id)
+    data = get_data(data)
+    if factor_id is not None:
+        if factors is None:
+            raise ValueError("factors are required when supplying a factor_id")
+        factor = factors[factor_id]
         tickers = factor.tickers
         if weights is None:
             weights = factor.weights
+    assert tickers is not None
 
     if var_file is None:
         if sample_window is None:
@@ -519,7 +496,7 @@ def shortfall_report(
         value = _monitoring_var(
             tickers, weights, ndays, date_window(sample_window), start_vals,
             horizon1=horizon1, horizon2=horizon2, nsims=nsims,
-            var_level=var_level, data=data, method=method, config=cfg,
+            var_level=var_level, data=data, method=method, shocks=shocks,
         )
     else:
         assert factor_id is not None

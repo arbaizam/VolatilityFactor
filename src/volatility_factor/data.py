@@ -1,11 +1,9 @@
-"""Historical prices and returns for a factor, with public pricing-data imports.
-
-Pass ``data=`` explicitly or use the active pricing source resolved by :func:`get_data`.
-"""
+"""Historical prices and returns for explicitly supplied factors and pricing data."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -14,17 +12,13 @@ import pandas as pd
 
 from volatility_factor._coverage import COVERAGE_COLUMNS, portfolio_coverage
 from volatility_factor._pricing_data import (
-    DATA_ENV_VAR,
     PRICE_COLUMNS,
     DataLike,
     PricingData,
     get_data,
-    set_data,
-    use_data,
 )
 from volatility_factor._utils import clear_cached_properties
 from volatility_factor._var_inputs import VaRFile, var_for_factor
-from volatility_factor.config import ConfigLike, get_config
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
@@ -34,11 +28,20 @@ if TYPE_CHECKING:
     from volatility_factor.nonparametric import NonParametricVar
 
 __all__ = [
-    "COVERAGE_COLUMNS", "DATA_ENV_VAR", "PRICE_COLUMNS", "DataLike", "PricingData",
-    "VarData", "get_data", "set_data", "use_data",
+    "COVERAGE_COLUMNS", "PRICE_COLUMNS", "DataLike", "Factor", "PricingData", "VarData", "get_data",
 ]
 
 _VarDataT = TypeVar("_VarDataT", bound="VarData")
+
+
+@dataclass(frozen=True)
+class Factor:
+    """Portfolio inputs for a factor identified by its key in a factor mapping."""
+
+    tickers: tuple[str, ...]
+    ndays: tuple[int, ...]
+    weights: tuple[float, ...] | None = None
+    description: str | None = None
 
 
 class VarData:
@@ -51,16 +54,16 @@ class VarData:
     weights : Sequence[float] | float | None
         portfolio weights (must sum to one). ``None`` means equal weights. Ignored
         for a single ticker, whose weight is always 1.
-    data : DataLike | None
-        pricing data to use (see module docstring). Resolved once, at construction.
-    config : ConfigLike | None
-        config used for default data and the label for an explicit factor ID.
+    data : DataLike
+        Pricing data instance, frame or path.
+    description : str | None
+        Optional display label for the factor.
     volatility_factor_id : str | None
         explicit factor ID, if the model represents a configured factor.
 
     Examples
     --------
-    >>> portfolio = VarData.from_id("agy_cmo")
+    >>> portfolio = VarData.from_id("agy_cmo", factors=factors, data=prices)
     >>> model = portfolio.garch("2016-01-01", "2024-12-31")
     """
 
@@ -69,14 +72,14 @@ class VarData:
         tickers: str | Sequence[str],
         weights: Sequence[float] | float | None = None,
         *,
-        data: DataLike | None = None,
-        config: ConfigLike | None = None,
+        data: DataLike,
+        description: str | None = None,
         volatility_factor_id: str | None = None,
     ) -> None:
         """Resolve the pricing data and set tickers and weights; see the class docstring."""
-        self._config_arg = config
+        self._description = description
         self._volatility_factor_id = volatility_factor_id
-        self.data = get_data(data, config)
+        self.data = get_data(data)
         self.tickers = tickers
         self.weights = weights
 
@@ -85,23 +88,27 @@ class VarData:
         cls: type[_VarDataT],
         volatility_factor_id: str,
         *,
-        data: DataLike | None = None,
-        config: ConfigLike | None = None,
+        data: DataLike,
+        factors: Mapping[str, Factor],
         **kwargs: Any,
     ) -> _VarDataT:
-        """Build from a ``var_settings`` entry (tickers and weights come from the config).
+        """Build from the factor with the given ID in the supplied mapping.
 
         Extra keyword arguments go to the class constructor, e.g.
-        ``GarchSim.from_id("agy_cmo", sample_start=..., sample_end=...)``.
+        GARCH estimation dates go to :class:`~volatility_factor.garch.GarchSim`.
         """
-        cfg = get_config(config)
-        factor = cfg.factor(volatility_factor_id)
+        try:
+            factor = factors[volatility_factor_id]
+        except KeyError as exc:
+            raise KeyError(
+                f"Unknown factor ID {volatility_factor_id!r}. Known ids: {', '.join(factors)}"
+            ) from exc
         return cls(
-            tickers=factor.ticker_list,
-            weights=factor.weight_list,
+            tickers=factor.tickers,
+            weights=factor.weights,
             data=data,
-            config=cfg,
-            volatility_factor_id=factor.volatility_factor_id,
+            description=factor.description,
+            volatility_factor_id=volatility_factor_id,
             **kwargs,
         )
 
@@ -168,10 +175,10 @@ class VarData:
 
     # --------------------------------------------------------------------- models
     def _model_kwargs(self) -> dict[str, Any]:
-        """Keyword arguments that carry this instance's data and config to a new model."""
+        """Carry this instance's prices and factor metadata to a new model."""
         return {
             "data": self.data,
-            "config": self._config_arg,
+            "description": self._description,
             "volatility_factor_id": self._volatility_factor_id,
         }
 
@@ -300,13 +307,8 @@ class VarData:
     @cached_property
     def description(self) -> str:
         """Chart label from the configured factor description or the vendor descriptions."""
-        if self.volatility_factor_id is not None:
-            try:
-                factor = get_config(self._config_arg).factors.get(self.volatility_factor_id)
-            except FileNotFoundError:
-                factor = None
-            if factor is not None and factor.description:
-                return f"{factor.description} ({self.ticker_description})"
+        if self._description:
+            return f"{self._description} ({self.ticker_description})"
         vendor = self.data.rows(self.tickers).groupby("Ticker")["Description"].first()
         return "; ".join(f"{vendor.loc[ticker]} ({ticker})" for ticker in self.tickers)
 

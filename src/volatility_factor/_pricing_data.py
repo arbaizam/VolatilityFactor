@@ -1,21 +1,9 @@
-"""Long-format pricing data and default source resolution.
-
-Pricing data is never read at import time. Every model takes an optional ``data=``
-argument (a :class:`PricingData`, a path to a CSV/parquet file, or a DataFrame). When it
-is omitted, the active data is resolved lazily, in order:
-
-1. :func:`set_data` / :func:`use_data`
-2. the ``VOLFACTOR_DATA`` environment variable
-3. ``data_settings.pricing_data`` in the active config file
-
-Files loaded by path are cached and refreshed when the file changes.
-"""
+"""Load and inspect explicitly supplied long-format pricing data."""
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union
@@ -24,12 +12,10 @@ import numpy as np
 import pandas as pd
 
 from volatility_factor import _coverage
-from volatility_factor.config import ConfigLike, get_config
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
 
-DATA_ENV_VAR = "VOLFACTOR_DATA"
 PRICE_COLUMNS = ("Date", "Ticker", "Source", "Description", "Price")
 
 DataLike = Union["PricingData", str, os.PathLike[str], pd.DataFrame]  # noqa: UP007 (forward ref)
@@ -252,7 +238,7 @@ class PricingData:
 
         Examples
         --------
-        >>> vf.get_data().coverage_report(start="2016-01-01").query("Status == 'Review'")
+        >>> prices.coverage_report(start="2016-01-01").query("Status == 'Review'")
         """
         window = self._window(start, end)
         return _coverage.coverage_report(
@@ -347,9 +333,8 @@ class PricingData:
 
 
 # --------------------------------------------------------------------------- #
-# Active (default) pricing data
+# Explicit pricing inputs
 # --------------------------------------------------------------------------- #
-_active_data: PricingData | None = None
 _path_cache: dict[Path, tuple[tuple[int, int, int], PricingData]] = {}
 
 
@@ -365,50 +350,10 @@ def _load_cached(path: str | os.PathLike) -> PricingData:
     return cached[1]
 
 
-def _coerce_data(data: DataLike) -> PricingData:
+def get_data(data: DataLike) -> PricingData:
     """Turn a :class:`PricingData`, DataFrame or path into :class:`PricingData`."""
     if isinstance(data, PricingData):
         return data
     if isinstance(data, pd.DataFrame):
         return PricingData.from_frame(data)
     return _load_cached(data)
-
-
-def get_data(data: DataLike | None = None, config: ConfigLike | None = None) -> PricingData:
-    """Resolve pricing data (see the module docstring for the lookup order)."""
-    if data is not None:
-        return _coerce_data(data)
-    if _active_data is not None:
-        return _active_data
-    env = os.environ.get(DATA_ENV_VAR)
-    if env:
-        return _load_cached(env)
-    try:
-        cfg = get_config(config)
-    except FileNotFoundError:
-        cfg = None
-    if cfg is not None and cfg.pricing_data_path is not None:
-        return _load_cached(cfg.pricing_data_path)
-    raise FileNotFoundError(
-        "No pricing data available. Pass data=..., call set_data(...), set "
-        f"${DATA_ENV_VAR}, or add data_settings.pricing_data to the config file."
-    )
-
-
-def set_data(data: DataLike | None) -> PricingData | None:
-    """Set the active default pricing data (``None`` resets to automatic lookup)."""
-    global _active_data
-    _active_data = None if data is None else _coerce_data(data)
-    return _active_data
-
-
-@contextmanager
-def use_data(data: DataLike) -> Iterator[PricingData]:
-    """Temporarily make ``data`` the active default pricing data."""
-    global _active_data
-    previous = _active_data
-    _active_data = _coerce_data(data)
-    try:
-        yield _active_data
-    finally:
-        _active_data = previous

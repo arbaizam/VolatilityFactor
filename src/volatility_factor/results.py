@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -27,6 +30,21 @@ DATE_COLUMNS = [
     "StartingValueEnd",
     "StartingValueSelectedDate",
 ]
+
+
+def save_results(frame: pd.DataFrame, path: str | os.PathLike[str], *, index: bool = False) -> Path:
+    """Write one frame to the explicit Excel, Parquet or CSV path and return the path."""
+    path = Path(path)
+    writers = {".xlsx": frame.to_excel, ".parquet": frame.to_parquet, ".csv": frame.to_csv}
+    suffix = path.suffix.lower()
+    if suffix not in writers:
+        raise ValueError("Results path must end in .xlsx, .parquet or .csv")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / f"result{suffix}"
+        writers[suffix](staged, index=index)
+        staged.replace(path)
+    return path
 
 
 @dataclass(frozen=True)

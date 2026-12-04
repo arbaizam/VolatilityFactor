@@ -1,18 +1,16 @@
-"""Shared pytest fixtures: the fixture price extract, test config and golden outputs.
-
-Every test runs with the fixture data and config as the active defaults.
-"""
+"""Shared pytest fixtures for fixture prices, run inputs and golden outputs."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pytest
+from yaml_parser import RunInputs, load_run
 
-from volatility_factor import Config, PricingData, set_config, set_data
+from volatility_factor import Factor, PricingData
 
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN = FIXTURES / "golden"
@@ -25,19 +23,15 @@ def pricing() -> PricingData:
 
 
 @pytest.fixture(scope="session")
-def config() -> Config:
-    """The test config (tests/fixtures/config_test.yml)."""
-    return Config.load(FIXTURES / "config_test.yml")
+def run_inputs() -> RunInputs:
+    """Model run inputs with the same schema as the main notebook."""
+    return load_run(FIXTURES / "config_test.yml", model="garch")
 
 
-@pytest.fixture(autouse=True)
-def _defaults(pricing: PricingData, config: Config) -> Iterator[None]:
-    """Every test runs against the fixture data/config unless it says otherwise."""
-    set_config(config)
-    set_data(pricing)
-    yield
-    set_config(None)
-    set_data(None)
+@pytest.fixture(scope="session")
+def factors(run_inputs: RunInputs) -> dict[str, Factor]:
+    """Factor mapping for the fixture prices."""
+    return run_inputs.factors
 
 
 @pytest.fixture(scope="session")
