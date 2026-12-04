@@ -17,15 +17,19 @@ jobs:
       script: |
         set -euo pipefail
 
-        uv build --wheel
+        if ! python3 -m pip --version; then
+          printf '%s\n' 'The build agent needs Python 3 with pip on PATH.' >&2
+          exit 1
+        fi
+
         mkdir -p "$ARTIFACT_DIR"
-        cp -- dist/*.whl "$ARTIFACT_DIR/"
+        python3 -m pip --disable-pip-version-check wheel --no-deps --wheel-dir "$ARTIFACT_DIR" .
 
         cd "$ARTIFACT_DIR"
         sha256sum --binary -- *.whl > SHA256SUMS
         {
           printf 'commit=%s\nbuild_id=%s\n' "$BUILD_SOURCEVERSION" "$BUILD_BUILDID"
-          uv --version
+          python3 --version
         } > build-info.txt
     env:
       ARTIFACT_DIR: '$(Build.ArtifactStagingDirectory)/wheel'
